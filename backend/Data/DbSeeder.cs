@@ -1,0 +1,721 @@
+using System.Text.Json;
+using EnterpriseServicePlatform.Domain.Entities;
+using EnterpriseServicePlatform.Domain.Enums;
+using Microsoft.EntityFrameworkCore;
+
+namespace EnterpriseServicePlatform.Data;
+
+/// <summary>
+/// 幂等初始化种子数据：首次启动时写入完整 RBAC、8 家客户、20 笔订单、35 张业务单据（含 11 张结算单）、
+/// 500 条 API 监控日志、5 个服务节点、3 个同步任务与 3 个定时调度任务；已有数据的表不会被重复写入。
+/// </summary>
+public class DbSeeder
+{
+    private static readonly JsonSerializerOptions PayloadJsonOptions = new(JsonSerializerDefaults.Web);
+
+    private record PermSeed(string Code, string Name, PermissionType Type, string? RoutePath, int SortOrder, PermSeed[]? Children = null);
+    private record OrderSeed(int CustomerIndex, string Title, decimal Amount, OrderStatus Status, int DaysAgo, int Hour, int Minute, string? Remark, DocumentStatus? SettlementStatus);
+    private record DocSeed(BusinessType Type, string Title, DocumentStatus Status, int DaysAgo, int Hour, int Minute, int ApplicantIndex, decimal? Amount, string? RejectComment, string? PayloadJson);
+    private record UserSeed(string Username, string RealName, string Password, string RoleCode, int DeptIndex, string Email, string Phone, DateTime? LastLoginAt);
+
+    private readonly AppDbContext _db;
+
+    public DbSeeder(AppDbContext db)
+    {
+        _db = db;
+    }
+
+    /// <summary>执行幂等种子初始化，整个过程处于同一事务中，失败会完整回滚。</summary>
+    public async Task SeedAsync()
+    {
+        var now = DateTime.Now;
+        await using var tx = await _db.Database.BeginTransactionAsync();
+
+        var userIds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (!await _db.SysPermissions.AnyAsync() && !await _db.SysRoles.AnyAsync() && !await _db.SysUsers.AnyAsync())
+        {
+            userIds = await SeedRbacAsync(now);
+        }
+        else
+        {
+            userIds = await _db.SysUsers.AsNoTracking().ToDictionaryAsync(u => u.Username, u => u.Id, StringComparer.OrdinalIgnoreCase);
+        }
+
+        if (!await _db.BizCustomers.AnyAsync())
+        {
+            await SeedBusinessAsync(now, userIds);
+        }
+        if (!await _db.OpsServiceNodes.AnyAsync())
+        {
+            await SeedNodesAsync(now);
+        }
+        if (!await _db.OpsSyncTasks.AnyAsync())
+        {
+            await SeedSyncTasksAsync();
+        }
+        if (!await _db.OpsScheduledJobs.AnyAsync())
+        {
+            await SeedJobsAsync(now);
+        }
+        if (!await _db.OpsApiLogs.AnyAsync())
+        {
+            await SeedApiLogsAsync(now, userIds);
+        }
+        if (!await _db.SysOperationLogs.AnyAsync())
+        {
+            await SeedOperationLogsAsync(now, userIds);
+        }
+
+        await tx.CommitAsync();
+    }
+
+    /// <summary>写入部门、权限树、角色及其权限闭包、默认账号。</summary>
+    private async Task<Dictionary<string, int>> SeedRbacAsync(DateTime now)
+    {
+        var deptRoot = new SysDepartment { Name = "总经办", Leader = "张建国", SortOrder = 1, Status = 1, CreatedAt = now.AddMonths(-10) };
+        var deptOps = new SysDepartment { Name = "业务运营部", Leader = "李娜", SortOrder = 1, Status = 1, CreatedAt = now.AddMonths(-9) };
+        var deptTech = new SysDepartment { Name = "技术研发部", Leader = "王强", SortOrder = 2, Status = 1, CreatedAt = now.AddMonths(-9) };
+        _db.SysDepartments.AddRange(deptRoot, deptOps, deptTech);
+        await _db.SaveChangesAsync();
+        deptOps.ParentId = deptRoot.Id;
+        deptTech.ParentId = deptRoot.Id;
+        await _db.SaveChangesAsync();
+        var deptIds = new[] { deptRoot.Id, deptOps.Id, deptTech.Id };
+
+        var topPermissions = BuildPermissionSeeds();
+        var codeToId = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var parentByCode = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+        // 分两层插入：先写顶级菜单拿到自增 ID，再写子菜单与按钮挂接 ParentId。
+        foreach (var p in topPermissions)
+        {
+            var entity = new SysPermission { ParentId = null, Code = p.Code, Name = p.Name, Type = p.Type, RoutePath = p.RoutePath, SortOrder = p.SortOrder };
+            _db.SysPermissions.Add(entity);
+            await _db.SaveChangesAsync();
+            codeToId[p.Code] = entity.Id;
+            parentByCode[p.Code] = null;
+        }
+        foreach (var p in topPermissions)
+        {
+            if (p.Children is null) continue;
+            await InsertChildPermissionsAsync(p.Children, codeToId[p.Code], codeToId, parentByCode, p.Code);
+        }
+
+        var roleAdmin = new SysRole { Code = "ADMIN", Name = "超级管理员", Description = "系统内置超级管理员，拥有全部菜单与操作权限", Status = 1, CreatedAt = now.AddMonths(-10) };
+        var roleAuditor = new SysRole { Code = "AUDITOR", Name = "业务审核员", Description = "负责业务单据审核与办结，可查看客户、订单、分析及运维监控，不可维护系统配置", Status = 1, CreatedAt = now.AddMonths(-10) };
+        var roleOperator = new SysRole { Code = "OPERATOR", Name = "业务专员", Description = "负责客户、订单与业务单据的日常录入和提交，无审核、运维及系统管理权限", Status = 1, CreatedAt = now.AddMonths(-10) };
+        _db.SysRoles.AddRange(roleAdmin, roleAuditor, roleOperator);
+        await _db.SaveChangesAsync();
+
+        var auditorCodes = new[]
+        {
+            "dashboard:view", "biz:doc:view", "biz:doc:audit", "biz:doc:complete", "biz:doc:export",
+            "biz:customer:view", "biz:order:view", "biz:analytics:view",
+            "ops:api:view", "ops:node:view", "ops:sync:view", "ops:job:view", "ops:job:log"
+        };
+        var operatorCodes = new[]
+        {
+            "dashboard:view", "biz:doc:view", "biz:doc:create", "biz:doc:edit", "biz:doc:delete", "biz:doc:submit", "biz:doc:export",
+            "biz:customer:view", "biz:customer:create", "biz:customer:edit", "biz:customer:delete",
+            "biz:order:view", "biz:order:create", "biz:order:edit", "biz:order:status", "biz:order:settlement",
+            "biz:analytics:view"
+        };
+
+        _db.SysRolePermissions.AddRange(codeToId.Keys.Select(code => new SysRolePermission { RoleId = roleAdmin.Id, PermissionId = codeToId[code] }));
+        foreach (var code in ExpandWithAncestors(auditorCodes, parentByCode))
+            _db.SysRolePermissions.Add(new SysRolePermission { RoleId = roleAuditor.Id, PermissionId = codeToId[code] });
+        foreach (var code in ExpandWithAncestors(operatorCodes, parentByCode))
+            _db.SysRolePermissions.Add(new SysRolePermission { RoleId = roleOperator.Id, PermissionId = codeToId[code] });
+        await _db.SaveChangesAsync();
+
+        var userSeeds = new[]
+        {
+            new UserSeed("admin", "系统管理员", "Admin@123", "ADMIN", 0, "admin@esp.local", "13800000001", now.AddHours(-2)),
+            new UserSeed("auditor", "林静", "Audit@123", "AUDITOR", 1, "auditor@esp.local", "13800000002", now.AddDays(-1).AddHours(-3)),
+            new UserSeed("operator", "陈明", "Oper@123", "OPERATOR", 1, "operator@esp.local", "13800000003", now.AddHours(-20))
+        };
+        var roles = new Dictionary<string, int> { ["ADMIN"] = roleAdmin.Id, ["AUDITOR"] = roleAuditor.Id, ["OPERATOR"] = roleOperator.Id };
+        var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var seed in userSeeds)
+        {
+            var user = new SysUser
+            {
+                Username = seed.Username,
+                PasswordHash = BCrypt.Net.BCrypt.HashPassword(seed.Password),
+                RealName = seed.RealName,
+                DeptId = deptIds[seed.DeptIndex],
+                Email = seed.Email,
+                Phone = seed.Phone,
+                RoleId = roles[seed.RoleCode],
+                Status = 1,
+                LastLoginAt = seed.LastLoginAt,
+                CreatedAt = now.AddMonths(-6)
+            };
+            _db.SysUsers.Add(user);
+            await _db.SaveChangesAsync();
+            result[seed.Username] = user.Id;
+        }
+        return result;
+    }
+
+    /// <summary>递归写入子菜单及按钮权限，并登记每个权限码的父级关系用于计算角色权限闭包。</summary>
+    private async Task InsertChildPermissionsAsync(PermSeed[] children, int parentId, Dictionary<string, int> codeToId, Dictionary<string, string?> parentByCode, string? parentCode = null)
+    {
+        foreach (var child in children)
+        {
+            var entity = new SysPermission { ParentId = parentId, Code = child.Code, Name = child.Name, Type = child.Type, RoutePath = child.RoutePath, SortOrder = child.SortOrder };
+            _db.SysPermissions.Add(entity);
+            await _db.SaveChangesAsync();
+            codeToId[child.Code] = entity.Id;
+            parentByCode[child.Code] = parentCode;
+            if (child.Children is not null)
+            {
+                await InsertChildPermissionsAsync(child.Children, entity.Id, codeToId, parentByCode, child.Code);
+            }
+        }
+    }
+
+    /// <summary>完整菜单/按钮权限树，与前端侧边栏和按钮权限一一对应。</summary>
+    private static PermSeed[] BuildPermissionSeeds()
+    {
+        static PermSeed Button(string code, string name, int order) => new(code, name, PermissionType.BUTTON, null, order);
+        return new[]
+        {
+            new PermSeed("dashboard:view", "首页工作台", PermissionType.MENU, "/dashboard", 1),
+            new PermSeed("menu:biz", "业务核心中心", PermissionType.MENU, null, 2, new[]
+            {
+                new PermSeed("biz:doc:view", "业务单据管理", PermissionType.MENU, "/documents", 1, new[]
+                {
+                    Button("biz:doc:create", "新增单据", 1), Button("biz:doc:edit", "编辑单据", 2), Button("biz:doc:delete", "删除单据", 3),
+                    Button("biz:doc:submit", "提交审核", 4), Button("biz:doc:audit", "审核单据", 5), Button("biz:doc:complete", "办结单据", 6),
+                    Button("biz:doc:export", "导出单据", 7)
+                }),
+                new PermSeed("biz:customer:view", "客户管理", PermissionType.MENU, "/customers", 2, new[]
+                {
+                    Button("biz:customer:create", "新增客户", 1), Button("biz:customer:edit", "编辑客户", 2), Button("biz:customer:delete", "删除客户", 3)
+                }),
+                new PermSeed("biz:order:view", "订单管理", PermissionType.MENU, "/orders", 3, new[]
+                {
+                    Button("biz:order:create", "新增订单", 1), Button("biz:order:edit", "编辑订单", 2),
+                    Button("biz:order:status", "更新订单状态", 3), Button("biz:order:settlement", "发起结算单", 4)
+                }),
+                new PermSeed("biz:analytics:view", "业务数据分析", PermissionType.MENU, "/analytics", 4)
+            }),
+            new PermSeed("menu:ops", "C# 后端服务管理", PermissionType.MENU, null, 3, new[]
+            {
+                new PermSeed("ops:api:view", "API 接口监控", PermissionType.MENU, "/ops/api-monitor", 1),
+                new PermSeed("ops:node:view", "服务节点状态", PermissionType.MENU, "/ops/nodes", 2, new[] { Button("ops:node:check", "立即巡检", 1) }),
+                new PermSeed("ops:sync:view", "数据同步任务", PermissionType.MENU, "/ops/sync-tasks", 3, new[] { Button("ops:sync:run", "立即同步", 1) })
+            }),
+            new PermSeed("ops:job:view", "任务调度中心", PermissionType.MENU, "/ops/jobs", 4, new[]
+            {
+                Button("ops:job:manage", "管理任务", 1), Button("ops:job:trigger", "立即触发任务", 2), Button("ops:job:log", "查看执行日志", 3)
+            }),
+            new PermSeed("menu:sys", "系统管理", PermissionType.MENU, null, 5, new[]
+            {
+                new PermSeed("sys:user:view", "组织与用户", PermissionType.MENU, "/system/users", 1, new[]
+                {
+                    Button("sys:user:manage", "管理用户", 1), Button("sys:dept:manage", "管理组织架构", 2)
+                }),
+                new PermSeed("sys:role:view", "角色权限配置", PermissionType.MENU, "/system/roles", 2, new[] { Button("sys:role:manage", "管理角色与权限", 1) }),
+                new PermSeed("sys:log:view", "系统操作日志", PermissionType.MENU, "/system/logs", 3)
+            })
+        };
+    }
+
+    /// <summary>把选中权限码的祖先菜单一并加入角色授权，保持权限树父子关联的一致性。</summary>
+    private static IEnumerable<string> ExpandWithAncestors(IEnumerable<string> codes, Dictionary<string, string?> parentByCode)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var code in codes)
+        {
+            var current = code;
+            while (!string.IsNullOrEmpty(current) && result.Add(current))
+            {
+                current = parentByCode.GetValueOrDefault(current);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>写入客户、订单、业务单据、审批历史与订单结算单。</summary>
+    private async Task SeedBusinessAsync(DateTime now, Dictionary<string, int> userIds)
+    {
+        var operatorId = userIds.GetValueOrDefault("operator", 0);
+        var adminId = userIds.GetValueOrDefault("admin", 0);
+        var auditorId = userIds.GetValueOrDefault("auditor", 0);
+        var users = await _db.SysUsers.AsNoTracking().ToDictionaryAsync(u => u.Id, u => u.RealName);
+        var operatorName = users.GetValueOrDefault(operatorId, "陈明");
+        var adminName = users.GetValueOrDefault(adminId, "系统管理员");
+        var auditorName = users.GetValueOrDefault(auditorId, "林静");
+
+        var customerSpecs = new (string Code, string Name, CustomerLevel Level, string Contact, string Phone, decimal Credit, int Status)[]
+        {
+            ("CUS-001", "华辰科技有限公司", CustomerLevel.VIP, "张伟", "13800138001", 2_000_000m, 1),
+            ("CUS-002", "恒远供应链有限公司", CustomerLevel.VIP, "李娜", "13800138002", 1_500_000m, 1),
+            ("CUS-003", "星河智能制造有限公司", CustomerLevel.VIP, "王强", "13800138003", 1_800_000m, 1),
+            ("CUS-004", "蓝海数字科技有限公司", CustomerLevel.NORMAL, "赵敏", "13800138004", 800_000m, 1),
+            ("CUS-005", "鼎盛建筑工程有限公司", CustomerLevel.NORMAL, "刘洋", "13800138005", 600_000m, 1),
+            ("CUS-006", "青禾医疗科技有限公司", CustomerLevel.NORMAL, "陈静", "13800138006", 500_000m, 1),
+            ("CUS-007", "远航物流有限公司", CustomerLevel.POTENTIAL, "周涛", "13800138007", 200_000m, 1),
+            ("CUS-008", "启明新能源有限公司", CustomerLevel.POTENTIAL, "孙丽", "13800138008", 150_000m, 0)
+        };
+        var customers = customerSpecs.Select((c, i) => new BizCustomer
+        {
+            CustomerCode = c.Code,
+            Name = c.Name,
+            Level = c.Level,
+            ContactName = c.Contact,
+            ContactPhone = c.Phone,
+            CreditLimit = c.Credit,
+            Status = c.Status,
+            CreatedAt = now.AddDays(-(120 - i * 5))
+        }).ToList();
+        _db.BizCustomers.AddRange(customers);
+        await _db.SaveChangesAsync();
+
+        // 20 笔订单：12 笔已完成（其中 11 笔带结算单、1 笔待同步任务/手动发起结算）、3 笔处理中、3 笔待处理、2 笔已取消。
+        var orderSeeds = new[]
+        {
+            new OrderSeed(0, "企业协同办公平台一期采购", 286_000m, OrderStatus.COMPLETED, 13, 9, 30, null, DocumentStatus.COMPLETED),
+            new OrderSeed(1, "仓储物流调度系统升级", 198_000m, OrderStatus.COMPLETED, 12, 10, 10, null, DocumentStatus.COMPLETED),
+            new OrderSeed(2, "MES 产线数据采集改造", 320_000m, OrderStatus.COMPLETED, 11, 14, 20, null, DocumentStatus.PROCESSING),
+            new OrderSeed(3, "数据中台报表模块实施", 128_000m, OrderStatus.COMPLETED, 10, 9, 40, null, DocumentStatus.COMPLETED),
+            new OrderSeed(0, "年度运维托管服务", 96_000m, OrderStatus.COMPLETED, 9, 11, 5, null, DocumentStatus.PENDING_AUDIT),
+            new OrderSeed(4, "项目成本管理系统", 156_000m, OrderStatus.COMPLETED, 8, 15, 15, null, DocumentStatus.REJECTED),
+            new OrderSeed(5, "患者随访管理平台", 88_000m, OrderStatus.COMPLETED, 7, 10, 25, null, DocumentStatus.COMPLETED),
+            new OrderSeed(1, "运输结算对账模块", 74_000m, OrderStatus.COMPLETED, 6, 13, 50, null, DocumentStatus.PROCESSING),
+            new OrderSeed(2, "设备预测性维护模块", 142_000m, OrderStatus.COMPLETED, 5, 9, 10, null, DocumentStatus.PENDING_AUDIT),
+            new OrderSeed(6, "订单跟踪小程序", 32_000m, OrderStatus.COMPLETED, 4, 16, 0, null, DocumentStatus.COMPLETED),
+            new OrderSeed(3, "BI 大屏可视化项目", 68_000m, OrderStatus.COMPLETED, 3, 10, 35, null, DocumentStatus.COMPLETED),
+            new OrderSeed(0, "移动审批应用开发", 118_000m, OrderStatus.COMPLETED, 2, 14, 5, null, null),
+            new OrderSeed(2, "质检数据分析服务", 164_000m, OrderStatus.PROCESSING, 6, 10, 45, null, null),
+            new OrderSeed(1, "供应商门户优化", 82_000m, OrderStatus.PROCESSING, 4, 14, 30, null, null),
+            new OrderSeed(5, "预约挂号系统运维", 46_000m, OrderStatus.PROCESSING, 1, 11, 20, null, null),
+            new OrderSeed(4, "智慧工地巡检应用", 92_000m, OrderStatus.PENDING, 8, 9, 55, null, null),
+            new OrderSeed(6, "运单打印服务", 28_000m, OrderStatus.PENDING, 3, 15, 10, null, null),
+            new OrderSeed(5, "电子病历接口改造", 72_000m, OrderStatus.PENDING, 0, 0, 0, null, null),
+            new OrderSeed(3, "旧版官网改版", 45_000m, OrderStatus.CANCELLED, 9, 16, 20, "客户预算调整，暂停实施", null),
+            new OrderSeed(1, "临时报表开发", 18_000m, OrderStatus.CANCELLED, 2, 9, 15, "需求重复提报，已合并至主项目", null)
+        };
+
+        var orderItems = new List<(OrderSeed Spec, int Index, BizOrder Order)>();
+        for (var i = 0; i < orderSeeds.Length; i++)
+        {
+            var spec = orderSeeds[i];
+            var createdAt = spec.DaysAgo == 0
+                ? now.AddMinutes(-(45 + i * 6))
+                : now.Date.AddDays(-spec.DaysAgo).AddHours(spec.Hour).AddMinutes(spec.Minute);
+            var ownerId = i % 5 == 0 ? adminId : operatorId;
+            var order = new BizOrder
+            {
+                CustomerId = customers[spec.CustomerIndex].Id,
+                Title = spec.Title,
+                Amount = spec.Amount,
+                Status = spec.Status,
+                OwnerId = ownerId,
+                DeliveryDate = createdAt.Date.AddDays(12 + i % 9),
+                Remark = spec.Remark,
+                CreatedAt = createdAt,
+                UpdatedAt = createdAt
+            };
+            order.UpdatedAt = spec.Status switch
+            {
+                OrderStatus.COMPLETED => Clamp(createdAt.AddHours(8 + (i % 5) * 6).AddMinutes(i * 7 % 50), createdAt, now.AddMinutes(-25)),
+                OrderStatus.CANCELLED => Clamp(createdAt.AddHours(3 + (i % 4) * 4), createdAt, now.AddMinutes(-12)),
+                OrderStatus.PROCESSING => Clamp(createdAt.AddHours(4 + (i % 3) * 3), createdAt, now.AddMinutes(-15)),
+                _ => createdAt
+            };
+            orderItems.Add((spec, i, order));
+        }
+
+        var orderDailySeq = new Dictionary<string, int>();
+        foreach (var item in orderItems.OrderBy(x => x.Order.CreatedAt).ThenBy(x => x.Index))
+        {
+            var dayKey = item.Order.CreatedAt.ToString("yyyyMMdd");
+            orderDailySeq[dayKey] = orderDailySeq.GetValueOrDefault(dayKey) + 1;
+            item.Order.OrderNo = $"SO{dayKey}{orderDailySeq[dayKey]:D3}";
+        }
+        _db.BizOrders.AddRange(orderItems.Select(x => x.Order));
+        await _db.SaveChangesAsync();
+
+        var docs = new List<BizDocument>();
+        var docSeeds = new[]
+        {
+            new DocSeed(BusinessType.PURCHASE, "服务器与存储设备扩容采购", DocumentStatus.PENDING_AUDIT, 0, 0, 0, 0, 186_000m, null, null),
+            new DocSeed(BusinessType.DATA_SYNC, "CRM 客户主数据同步", DocumentStatus.PROCESSING, 0, 0, 0, 0, null, null, null),
+            new DocSeed(BusinessType.CUSTOMER_CHANGE, "华辰科技开票信息变更", DocumentStatus.PENDING_AUDIT, 0, 0, 0, 0, null, null,
+                "{\"customerCode\":\"CUS-001\",\"changeField\":\"invoiceTitle\",\"before\":\"华辰科技有限公司\",\"after\":\"华辰科技（集团）有限公司\"}"),
+            new DocSeed(BusinessType.PURCHASE, "办公用品供应商准入申请", DocumentStatus.DRAFT, 0, 0, 0, 0, 28_000m, null, null),
+            new DocSeed(BusinessType.PURCHASE, "研发测试环境云资源采购", DocumentStatus.PENDING_AUDIT, 1, 9, 20, 0, 96_000m, null, null),
+            new DocSeed(BusinessType.DATA_SYNC, "订单数据仓库每日同步", DocumentStatus.COMPLETED, 1, 10, 5, 1, null, null, null),
+            new DocSeed(BusinessType.BASE_DATA, "客户等级评定规则更新", DocumentStatus.PENDING_AUDIT, 2, 9, 40, 1, null, null, null),
+            new DocSeed(BusinessType.CUSTOMER_CHANGE, "恒远供应链联系人变更", DocumentStatus.REJECTED, 2, 11, 15, 0, null, "缺少客户盖章的变更说明附件，请补充后重新提交", null),
+            new DocSeed(BusinessType.PURCHASE, "网络安全等保测评服务采购", DocumentStatus.PROCESSING, 3, 14, 10, 1, 75_000m, null, null),
+            new DocSeed(BusinessType.DATA_SYNC, "历史订单归档数据迁移", DocumentStatus.COMPLETED, 3, 9, 30, 0, null, null, null),
+            new DocSeed(BusinessType.BASE_DATA, "仓库库位编码规范初始化", DocumentStatus.COMPLETED, 4, 10, 20, 0, null, null, null),
+            new DocSeed(BusinessType.CUSTOMER_CHANGE, "星河智能制造授信额度调整", DocumentStatus.PENDING_AUDIT, 4, 15, 5, 0, null, null, null),
+            new DocSeed(BusinessType.PURCHASE, "生产车间工控机采购", DocumentStatus.PENDING_AUDIT, 5, 9, 50, 0, 132_000m, null, null),
+            new DocSeed(BusinessType.DATA_SYNC, "供应商主数据清洗同步", DocumentStatus.PROCESSING, 6, 13, 25, 1, null, null, null),
+            new DocSeed(BusinessType.BASE_DATA, "费用报销科目体系维护", DocumentStatus.DRAFT, 6, 16, 10, 1, null, null, null),
+            new DocSeed(BusinessType.PURCHASE, "年度员工体检服务采购", DocumentStatus.COMPLETED, 7, 9, 15, 1, 54_000m, null, null),
+            new DocSeed(BusinessType.CUSTOMER_CHANGE, "青禾医疗科技收货地址更新", DocumentStatus.COMPLETED, 8, 10, 45, 0, null, null, null),
+            new DocSeed(BusinessType.DATA_SYNC, "财务凭证接口数据补录", DocumentStatus.REJECTED, 8, 14, 30, 0, null, "补录区间与财务关账周期冲突，请调整后重新提交", null),
+            new DocSeed(BusinessType.BASE_DATA, "标准客户行业分类字典导入", DocumentStatus.PENDING_AUDIT, 9, 11, 0, 1, null, null, null),
+            new DocSeed(BusinessType.PURCHASE, "华东区办公场地租赁服务", DocumentStatus.PROCESSING, 10, 9, 35, 1, 240_000m, null, null),
+            new DocSeed(BusinessType.CUSTOMER_CHANGE, "蓝海数字科技等级升级为 VIP", DocumentStatus.PROCESSING, 11, 15, 20, 0, null, null, null),
+            new DocSeed(BusinessType.DATA_SYNC, "跨系统组织架构数据同步", DocumentStatus.COMPLETED, 12, 10, 0, 1, null, null, null),
+            new DocSeed(BusinessType.BASE_DATA, "产品计量单位换算表更新", DocumentStatus.DRAFT, 13, 9, 25, 0, null, null, null),
+            new DocSeed(BusinessType.PURCHASE, "老旧打印设备批量更新", DocumentStatus.PENDING_AUDIT, 13, 14, 40, 0, 36_000m, null, null)
+        };
+
+        for (var i = 0; i < docSeeds.Length; i++)
+        {
+            var seed = docSeeds[i];
+            var createdAt = seed.DaysAgo == 0
+                ? TodayTime(now, i)
+                : now.Date.AddDays(-seed.DaysAgo).AddHours(seed.Hour).AddMinutes(seed.Minute);
+            var applicantId = seed.ApplicantIndex == 0 ? operatorId : adminId;
+            var applicantName = seed.ApplicantIndex == 0 ? operatorName : adminName;
+            var doc = new BizDocument
+            {
+                BusinessType = seed.Type,
+                Title = seed.Title,
+                ApplicantId = applicantId,
+                ApplicantName = applicantName,
+                RequestService = Common.BusinessLabels.DefaultRequestService(seed.Type),
+                Amount = seed.Amount,
+                Status = seed.Status,
+                PayloadJson = seed.PayloadJson ?? BuildPayload(seed.Type, seed.Title, i, customers, now),
+                CreatedAt = createdAt
+            };
+            var (submittedAt, updatedAt, audits) = BuildTimeline(createdAt, seed.Status, now, i, applicantId, applicantName,
+                auditorId, auditorName, seed.RejectComment);
+            doc.SubmittedAt = submittedAt;
+            doc.UpdatedAt = updatedAt;
+            doc.Audits.AddRange(audits);
+            docs.Add(doc);
+        }
+
+        // 为 11 笔已完成订单生成结算单，时间晚于订单完成时间，覆盖待审核/处理中/已完成/已驳回四种状态。
+        foreach (var item in orderItems)
+        {
+            if (item.Spec.SettlementStatus is null) continue;
+            var order = item.Order;
+            var createdAt = Clamp(order.UpdatedAt.AddMinutes(15 + (item.Index % 5) * 6), order.UpdatedAt, now.AddMinutes(-2));
+            var doc = new BizDocument
+            {
+                BusinessType = BusinessType.SETTLEMENT,
+                Title = $"订单结算 - {order.OrderNo}",
+                ApplicantId = 0,
+                ApplicantName = "系统",
+                RequestService = "SettlementService",
+                Amount = order.Amount,
+                RefOrderId = order.Id,
+                Status = item.Spec.SettlementStatus.Value,
+                PayloadJson = JsonSerializer.Serialize(new
+                {
+                    orderNo = order.OrderNo,
+                    orderTitle = order.Title,
+                    customerId = order.CustomerId,
+                    customerName = customers[item.Spec.CustomerIndex].Name,
+                    orderAmount = order.Amount,
+                    source = "ORDER_COMPLETED"
+                }, PayloadJsonOptions),
+                SubmittedAt = createdAt,
+                CreatedAt = createdAt,
+                UpdatedAt = createdAt
+            };
+            var status = item.Spec.SettlementStatus.Value;
+            var latest = createdAt;
+            doc.Audits.Add(NewAudit(0, "系统", null, DocumentStatus.PENDING_AUDIT, DocumentAction.SUBMIT, "订单完成自动生成结算单", createdAt));
+            if (status == DocumentStatus.REJECTED)
+            {
+                latest = Clamp(createdAt.AddMinutes(90), createdAt, now.AddSeconds(-5));
+                doc.Audits.Add(NewAudit(auditorId, auditorName, DocumentStatus.PENDING_AUDIT, DocumentStatus.REJECTED,
+                    DocumentAction.REJECT, "结算金额与合同付款节点不一致，请核对后重新提交", latest));
+            }
+            else if (status is DocumentStatus.PROCESSING or DocumentStatus.COMPLETED)
+            {
+                var approvedAt = Clamp(createdAt.AddMinutes(75), createdAt, now.AddSeconds(-10));
+                doc.Audits.Add(NewAudit(auditorId, auditorName, DocumentStatus.PENDING_AUDIT, DocumentStatus.PROCESSING,
+                    DocumentAction.APPROVE, "结算金额核对无误，同意办理", approvedAt));
+                latest = approvedAt;
+                if (status == DocumentStatus.COMPLETED)
+                {
+                    var completedAt = Clamp(createdAt.AddMinutes(180), approvedAt, now.AddSeconds(-5));
+                    doc.Audits.Add(NewAudit(auditorId, auditorName, DocumentStatus.PROCESSING, DocumentStatus.COMPLETED,
+                        DocumentAction.COMPLETE, "结算款项已核对，确认办结", completedAt));
+                    latest = completedAt;
+                }
+            }
+            doc.UpdatedAt = latest;
+            docs.Add(doc);
+        }
+
+        // 所有单据按创建时间先后占用当日流水号，保证单号与时间顺序一致。
+        var docDailySeq = new Dictionary<string, int>();
+        docs.Sort((a, b) => a.CreatedAt.CompareTo(b.CreatedAt));
+        foreach (var doc in docs)
+        {
+            var dayKey = doc.CreatedAt.ToString("yyyyMMdd");
+            docDailySeq[dayKey] = docDailySeq.GetValueOrDefault(dayKey) + 1;
+            doc.DocNo = $"TR{dayKey}{docDailySeq[dayKey]:D3}";
+        }
+        _db.BizDocuments.AddRange(docs);
+        await _db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// 生成“今天”的单据创建时间：常规情况取当前时刻前 30-70 分钟；若刚过零点导致该时间落到昨天，
+    /// 则把今日单据按比例压缩到零点至当前时刻之间，保证任何启动时刻都有真实的今日业务数据。
+    /// </summary>
+    private static DateTime TodayTime(DateTime now, int index)
+    {
+        var candidate = now.AddMinutes(-(30 + index * 13));
+        if (candidate.Date == now.Date) return candidate;
+        var elapsed = now - now.Date;
+        var fractions = new[] { 0.72, 0.52, 0.34, 0.16 };
+        var fraction = fractions[index % fractions.Length];
+        return now.Date + TimeSpan.FromTicks((long)(elapsed.Ticks * fraction));
+    }
+
+    /// <summary>根据目标状态生成审批时间线与对应审计记录，时间不会超过当前时刻。</summary>
+    private static (DateTime? SubmittedAt, DateTime UpdatedAt, List<BizDocumentAudit> Audits) BuildTimeline(
+        DateTime createdAt, DocumentStatus status, DateTime now, int seed, int applicantId, string applicantName,
+        int auditorId, string auditorName, string? rejectComment)
+    {
+        var audits = new List<BizDocumentAudit>();
+        if (status == DocumentStatus.DRAFT)
+        {
+            return (null, createdAt, audits);
+        }
+        var max = now.AddSeconds(-5);
+        var submittedAt = Clamp(createdAt.AddMinutes(10 + seed % 15), createdAt, max);
+        audits.Add(NewAudit(applicantId, applicantName, null, DocumentStatus.PENDING_AUDIT, DocumentAction.SUBMIT, "提交审核", submittedAt));
+        if (status == DocumentStatus.PENDING_AUDIT)
+        {
+            return (submittedAt, submittedAt, audits);
+        }
+        if (status == DocumentStatus.REJECTED)
+        {
+            var rejectedAt = Clamp(createdAt.AddHours(2 + seed % 4), submittedAt, max);
+            audits.Add(NewAudit(auditorId, auditorName, DocumentStatus.PENDING_AUDIT, DocumentStatus.REJECTED,
+                DocumentAction.REJECT, rejectComment ?? "资料不完整，请补充后重新提交", rejectedAt));
+            return (submittedAt, rejectedAt, audits);
+        }
+        var approvedAt = Clamp(createdAt.AddHours(1.5 + seed % 3), submittedAt, max);
+        audits.Add(NewAudit(auditorId, auditorName, DocumentStatus.PENDING_AUDIT, DocumentStatus.PROCESSING,
+            DocumentAction.APPROVE, "资料齐全，审核通过", approvedAt));
+        if (status == DocumentStatus.PROCESSING)
+        {
+            return (submittedAt, approvedAt, audits);
+        }
+        var completedAt = Clamp(createdAt.AddHours(5 + seed % 4), approvedAt, max);
+        audits.Add(NewAudit(auditorId, auditorName, DocumentStatus.PROCESSING, DocumentStatus.COMPLETED,
+            DocumentAction.COMPLETE, "业务已办理完成，确认办结", completedAt));
+        return (submittedAt, completedAt, audits);
+    }
+
+    private static BizDocumentAudit NewAudit(int operatorId, string operatorName, DocumentStatus? from, DocumentStatus to,
+        DocumentAction action, string comment, DateTime at) => new()
+    {
+        OperatorId = operatorId,
+        OperatorName = operatorName,
+        FromStatus = from,
+        ToStatus = to,
+        Action = action,
+        Comment = comment,
+        CreatedAt = at
+    };
+
+    private static DateTime Clamp(DateTime value, DateTime min, DateTime max)
+    {
+        if (max < min) max = min;
+        if (value < min) return min;
+        if (value > max) return max;
+        return value;
+    }
+
+    /// <summary>按业务类型生成真实的 JSON 扩展载荷。</summary>
+    private static string BuildPayload(BusinessType type, string title, int index, List<BizCustomer> customers, DateTime now)
+    {
+        var customer = customers[index % customers.Count];
+        object payload = type switch
+        {
+            BusinessType.PURCHASE => new
+            {
+                category = index % 3 == 0 ? "IT 设备与软件" : "运营服务",
+                budgetYear = 2026,
+                costCenter = index % 2 == 0 ? "技术研发部" : "业务运营部",
+                purchaseMode = index % 2 == 0 ? "询比价" : "单一来源",
+                budgetIncluded = true
+            },
+            BusinessType.DATA_SYNC => new
+            {
+                sourceSystem = index % 2 == 0 ? "CRM" : "ERP",
+                targetSystem = index % 3 == 0 ? "数据仓库" : "主数据平台",
+                syncMode = index % 2 == 0 ? "增量" : "全量",
+                batchSize = 200 + index % 5 * 100,
+                retryPolicy = "失败重试 3 次"
+            },
+            BusinessType.CUSTOMER_CHANGE => new
+            {
+                customerCode = customer.CustomerCode,
+                customerName = customer.Name,
+                changeField = "授信额度",
+                before = "原额度",
+                after = "调整后额度",
+                effectiveDate = now.AddDays(1).ToString("yyyy-MM-dd")
+            },
+            BusinessType.BASE_DATA => new
+            {
+                dataSet = title,
+                version = $"2026.{index + 1}",
+                records = 120 + index * 23,
+                owner = "主数据管理组",
+                effectiveDate = now.ToString("yyyy-MM-dd")
+            },
+            _ => new { title }
+        };
+        return JsonSerializer.Serialize(payload, payload.GetType(), PayloadJsonOptions);
+    }
+
+    /// <summary>写入 5 个服务节点，真实指标会在应用启动后由 NodeHealthService 立即刷新。</summary>
+    private async Task SeedNodesAsync(DateTime now)
+    {
+        _db.OpsServiceNodes.AddRange(
+            new OpsServiceNode { NodeName = "API Gateway", NodeType = NodeType.GATEWAY, Endpoint = "/api", Status = NodeHealthStatus.HEALTHY, LastHeartbeatAt = now, ExtraMetricLabel = "等待首次巡检" },
+            new OpsServiceNode { NodeName = "Core Business Service", NodeType = NodeType.CORE_API, Endpoint = "/api/documents", Status = NodeHealthStatus.HEALTHY, LastHeartbeatAt = now, ExtraMetricLabel = "等待首次巡检" },
+            new OpsServiceNode { NodeName = "Data Sync Service", NodeType = NodeType.SYNC_WORKER, Endpoint = "background://sync", Status = NodeHealthStatus.HEALTHY, LastHeartbeatAt = now, ExtraMetricLabel = "等待首次巡检" },
+            new OpsServiceNode { NodeName = "MySQL Database", NodeType = NodeType.MYSQL, Endpoint = "mysql://database:3306", Status = NodeHealthStatus.HEALTHY, LastHeartbeatAt = now, ExtraMetricLabel = "等待首次巡检" },
+            new OpsServiceNode { NodeName = "Permission Cache", NodeType = NodeType.CACHE, Endpoint = "memory://permission-cache", Status = NodeHealthStatus.HEALTHY, LastHeartbeatAt = now, ExtraMetricLabel = "等待首次巡检" });
+        await _db.SaveChangesAsync();
+    }
+
+    /// <summary>写入 3 个内置数据同步任务。</summary>
+    private async Task SeedSyncTasksAsync()
+    {
+        _db.OpsSyncTasks.AddRange(
+            new OpsSyncTask { TaskCode = "SYNC_ORDER_SETTLEMENT", Name = "订单结算单补建", SourceTarget = "Orders(COMPLETED) -> SettlementDocs", LastStatus = SyncTaskStatus.IDLE, LastMessage = "尚未执行" },
+            new OpsSyncTask { TaskCode = "SYNC_CUSTOMER_STATS", Name = "客户订单与授信核验", SourceTarget = "Orders -> CustomerStats", LastStatus = SyncTaskStatus.IDLE, LastMessage = "尚未执行" },
+            new OpsSyncTask { TaskCode = "SYNC_ARCHIVE_LOGS", Name = "过期 API 日志归档清理", SourceTarget = "ops_api_logs(>30d) -> Archive", LastStatus = SyncTaskStatus.IDLE, LastMessage = "尚未执行" });
+        await _db.SaveChangesAsync();
+    }
+
+    /// <summary>写入 3 个默认定时调度任务，首次执行时间从当前时刻按间隔顺延。</summary>
+    private async Task SeedJobsAsync(DateTime now)
+    {
+        _db.OpsScheduledJobs.AddRange(
+            new OpsScheduledJob { JobCode = "JOB-001", Name = "节点健康巡检", HandlerKey = "NodeHealthCheckHandler", IntervalSeconds = 60, IsEnabled = true, NextRunAt = now.AddSeconds(60), LastStatus = JobLastStatus.IDLE, Description = "刷新 .NET 进程、MySQL 探活与权限缓存指标" },
+            new OpsScheduledJob { JobCode = "JOB-002", Name = "订单超时巡检", HandlerKey = "OrderTimeoutCheckHandler", IntervalSeconds = 300, IsEnabled = true, NextRunAt = now.AddSeconds(300), LastStatus = JobLastStatus.IDLE, Description = "扫描超过 24 小时未处理的草稿与待审核单据" },
+            new OpsScheduledJob { JobCode = "JOB-003", Name = "API 日志清理", HandlerKey = "ApiLogCleanupHandler", IntervalSeconds = 3600, IsEnabled = true, NextRunAt = now.AddSeconds(3600), LastStatus = JobLastStatus.IDLE, Description = "按 30 天保留策略清理过期 API 监控明细" });
+        await _db.SaveChangesAsync();
+    }
+
+    /// <summary>生成 500 条分布于近 14 天的历史 API 调用记录，路径、耗时、状态码与用户分布贴近真实访问。</summary>
+    private async Task SeedApiLogsAsync(DateTime now, Dictionary<string, int> userIds)
+    {
+        var rng = new Random(20261224);
+        var endpoints = new (string Method, string Path, int BaseMs)[]
+        {
+            ("GET", "/api/dashboard/overview", 120), ("GET", "/api/dashboard/trends", 85), ("GET", "/api/documents", 95),
+            ("GET", "/api/documents/12", 35), ("POST", "/api/documents", 165), ("GET", "/api/customers", 70),
+            ("POST", "/api/customers", 130), ("GET", "/api/orders", 88), ("POST", "/api/orders", 150),
+            ("POST", "/api/orders/14/status", 175), ("GET", "/api/analytics/summary", 320), ("GET", "/api/ops/nodes", 60),
+            ("GET", "/api/ops/api-logs", 145), ("GET", "/api/ops/api-metrics", 155), ("GET", "/api/ops/sync-tasks", 58),
+            ("POST", "/api/ops/sync-tasks/1/run", 210), ("GET", "/api/sys/users", 72), ("GET", "/api/sys/roles", 55),
+            ("PUT", "/api/sys/roles/2/permissions", 110), ("GET", "/api/sys/operation-logs", 185),
+            ("POST", "/api/auth/login", 140), ("GET", "/api/auth/profile", 45)
+        };
+        var userIdPool = new[]
+        {
+            userIds.GetValueOrDefault("admin", 0), userIds.GetValueOrDefault("auditor", 0),
+            userIds.GetValueOrDefault("operator", 0), userIds.GetValueOrDefault("operator", 0)
+        };
+        var logs = new List<OpsApiLog>(500);
+        for (var i = 0; i < 500; i++)
+        {
+            var ep = endpoints[rng.Next(endpoints.Length)];
+            // 前 36 条日志均匀落在“今天”，确保刚过零点启动时今日 API 趋势仍有真实可读的数据；其余日志随机分布在近 14 天。
+            var createdAt = i < 36
+                ? now.Date + TimeSpan.FromTicks((long)((now - now.Date).Ticks * ((i + 1) / 37.0)))
+                : now.AddMinutes(-rng.Next(60, 14 * 24 * 60 - 5));
+            var roll = rng.NextDouble();
+            int status;
+            if (roll < 0.925) status = 200;
+            else if (roll < 0.95) status = ep.Method == "POST" || ep.Method == "PUT" ? 201 : 200;
+            else if (roll < 0.96) status = 400;
+            else if (roll < 0.974) status = 401;
+            else if (roll < 0.986) status = 403;
+            else if (roll < 0.993) status = 404;
+            else if (roll < 0.998) status = 500;
+            else status = 503;
+
+            var elapsed = Math.Max(6, ep.BaseMs + rng.Next(-ep.BaseMs / 2, ep.BaseMs / 2 + 1));
+            if (rng.NextDouble() < 0.16) elapsed += rng.Next(120, 620);
+            if (status >= 500) elapsed += rng.Next(280, 900);
+
+            int? userId = rng.NextDouble() < 0.04 ? null : userIdPool[rng.Next(userIdPool.Length)];
+            logs.Add(new OpsApiLog
+            {
+                Method = ep.Method,
+                Path = ep.Path,
+                StatusCode = status,
+                ElapsedMs = elapsed,
+                ClientIp = $"192.168.10.{rng.Next(20, 96)}",
+                UserId = userId,
+                TraceId = Guid.NewGuid().ToString("N"),
+                CreatedAt = createdAt
+            });
+        }
+        logs.Sort((a, b) => a.CreatedAt.CompareTo(b.CreatedAt));
+        _db.OpsApiLogs.AddRange(logs);
+        await _db.SaveChangesAsync();
+    }
+
+    /// <summary>生成 36 条近 7 天的写操作审计记录，便于系统操作日志页面直接演示筛选与分页。</summary>
+    private async Task SeedOperationLogsAsync(DateTime now, Dictionary<string, int> userIds)
+    {
+        var scenarios = new (string Username, string Module, string Action, string Method, string Path, string Summary, bool Success, string? Error)[]
+        {
+            ("admin", "用户管理", "新增用户", "POST", "/api/sys/users", "{\"username\":\"zhoujie\",\"realName\":\"周杰\",\"roleId\":3,\"status\":1}", true, null),
+            ("operator", "业务单据", "新增单据", "POST", "/api/documents", "{\"businessType\":\"PURCHASE\",\"title\":\"办公耗材补库采购\",\"amount\":12800}", true, null),
+            ("auditor", "业务单据", "审核单据", "POST", "/api/documents/26/audit", "{\"approve\":true,\"comment\":\"资料齐全，同意办理\"}", true, null),
+            ("operator", "客户管理", "修改客户", "PUT", "/api/customers/2", "{\"name\":\"恒远供应链有限公司\",\"level\":\"VIP\",\"creditLimit\":1500000}", true, null),
+            ("admin", "角色权限", "配置角色权限", "PUT", "/api/sys/roles/2/permissions", "{\"permissionIds\":[2,3,5,6,7,8,9,10,11,12,13,18]}", true, null),
+            ("operator", "订单管理", "新增订单", "POST", "/api/orders", "{\"customerId\":4,\"title\":\"数据治理咨询服务\",\"amount\":86000}", true, null),
+            ("auditor", "业务单据", "审核单据", "POST", "/api/documents/27/audit", "{\"approve\":false,\"comment\":\"缺少必要的附件说明\"}", true, null),
+            ("operator", "订单管理", "更新订单状态", "POST", "/api/orders/13/status", "{\"status\":\"PROCESSING\"}", true, null),
+            ("admin", "任务调度", "立即触发任务", "POST", "/api/ops/jobs/1/trigger", "{}", true, null),
+            ("operator", "订单管理", "新增订单", "POST", "/api/orders", "{\"customerId\":5,\"title\":\"临时增补采购\",\"amount\":980000}", false, "订单金额 ¥980,000.00 超出客户“鼎盛建筑工程有限公司”可用授信额度 ¥508,000.00"),
+            ("admin", "数据同步", "立即同步", "POST", "/api/ops/sync-tasks/2/run", "{}", true, null),
+            ("auditor", "认证", "用户登录", "POST", "/api/auth/login", "{\"username\":\"auditor\",\"password\":\"***\"}", true, null)
+        };
+        var logs = new List<SysOperationLog>(36);
+        for (var i = 0; i < 36; i++)
+        {
+            var s = scenarios[i % scenarios.Length];
+            logs.Add(new SysOperationLog
+            {
+                UserId = userIds.GetValueOrDefault(s.Username),
+                Username = s.Username,
+                Module = s.Module,
+                Action = s.Action,
+                HttpMethod = s.Method,
+                RequestPath = s.Path,
+                RequestSummary = s.Summary,
+                ClientIp = $"192.168.10.{30 + i % 40}",
+                IsSuccess = s.Success,
+                ErrorMsg = s.Error,
+                ElapsedMs = 45 + i * 17 % 260,
+                // 前 3 条操作日志落在今天，其余按 4.5 小时间隔覆盖近 7 天，保证任何启动时刻“今日活跃”都有数据。
+                CreatedAt = i < 3
+                    ? now.Date + TimeSpan.FromTicks((long)((now - now.Date).Ticks * (0.85 - i * 0.25)))
+                    : now.AddHours(-(i * 4.5 + 0.3))
+            });
+        }
+        _db.SysOperationLogs.AddRange(logs);
+        await _db.SaveChangesAsync();
+    }
+}

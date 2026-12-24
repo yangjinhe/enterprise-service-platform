@@ -1,0 +1,22 @@
+# .NET
+backend/bin/
+backend/obj/
+backend/wwwroot/
+deploy/app/
+*.tsbuildinfo
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# Secrets / local environment
+.env
+.env.*
+!.env.example
+
+# Logs / editors / OS
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

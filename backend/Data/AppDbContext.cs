@@ -22,6 +22,9 @@ public class AppDbContext : DbContext
     public DbSet<BizOrder> BizOrders => Set<BizOrder>();
     public DbSet<BizDocument> BizDocuments => Set<BizDocument>();
     public DbSet<BizDocumentAudit> BizDocumentAudits => Set<BizDocumentAudit>();
+    public DbSet<BizLead> BizLeads => Set<BizLead>();
+    public DbSet<BizOpportunity> BizOpportunities => Set<BizOpportunity>();
+    public DbSet<PerfMonthlyTarget> PerfMonthlyTargets => Set<PerfMonthlyTarget>();
 
     public DbSet<OpsApiLog> OpsApiLogs => Set<OpsApiLog>();
     public DbSet<OpsServiceNode> OpsServiceNodes => Set<OpsServiceNode>();
@@ -120,7 +123,9 @@ public class AppDbContext : DbContext
             e.Property(x => x.Remark).HasMaxLength(500);
             e.HasIndex(x => x.OrderNo).IsUnique();
             e.HasIndex(x => x.CustomerId);
+            e.HasIndex(x => x.OpportunityId);
             e.HasOne(x => x.Customer).WithMany(c => c.Orders).HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.Opportunity).WithMany().HasForeignKey(x => x.OpportunityId).OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<BizDocument>(e =>
@@ -150,6 +155,55 @@ public class AppDbContext : DbContext
             e.Property(x => x.Comment).HasMaxLength(500);
             e.HasIndex(x => x.DocumentId);
             e.HasOne(x => x.Document).WithMany(d => d.Audits).HasForeignKey(x => x.DocumentId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // 线索、商机与绩效核算域
+        modelBuilder.Entity<BizLead>(e =>
+        {
+            e.ToTable("biz_leads");
+            e.Property(x => x.LeadNo).HasMaxLength(50).IsRequired();
+            e.Property(x => x.Name).HasMaxLength(150).IsRequired();
+            e.Property(x => x.CompanyName).HasMaxLength(150).IsRequired();
+            e.Property(x => x.ContactName).HasMaxLength(50);
+            e.Property(x => x.ContactPhone).HasMaxLength(30);
+            e.Property(x => x.Source).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.EstimatedAmount).HasColumnType("decimal(18,2)");
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Remark).HasMaxLength(500);
+            e.HasIndex(x => x.LeadNo).IsUnique();
+            e.HasIndex(x => x.OwnerId);
+            e.HasIndex(x => x.CreatedAt);
+        });
+
+        modelBuilder.Entity<BizOpportunity>(e =>
+        {
+            e.ToTable("biz_opportunities");
+            e.Property(x => x.OppNo).HasMaxLength(50).IsRequired();
+            e.Property(x => x.Title).HasMaxLength(150).IsRequired();
+            e.Property(x => x.CompanyName).HasMaxLength(150).IsRequired();
+            e.Property(x => x.ContactName).HasMaxLength(50);
+            e.Property(x => x.ContactPhone).HasMaxLength(30);
+            e.Property(x => x.EstimatedAmount).HasColumnType("decimal(18,2)");
+            e.Property(x => x.Stage).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Remark).HasMaxLength(500);
+            e.HasIndex(x => x.OppNo).IsUnique();
+            e.HasIndex(x => x.OwnerId);
+            e.HasIndex(x => x.OrderId);
+            e.HasIndex(x => x.CreatedAt);
+            e.HasOne(x => x.Lead).WithOne(l => l.Opportunity).HasForeignKey<BizOpportunity>(x => x.LeadId).OnDelete(DeleteBehavior.SetNull);
+            e.HasOne(x => x.Customer).WithMany().HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<PerfMonthlyTarget>(e =>
+        {
+            e.ToTable("perf_monthly_targets");
+            e.Property(x => x.Month).HasMaxLength(7).IsRequired();
+            e.Property(x => x.OrderTargetAmount).HasColumnType("decimal(18,2)");
+            e.Property(x => x.CommissionRate).HasColumnType("decimal(5,2)");
+            e.Property(x => x.BonusBase).HasColumnType("decimal(18,2)");
+            e.Property(x => x.Remark).HasMaxLength(200);
+            e.HasIndex(x => new { x.Month, x.UserId }).IsUnique();
+            e.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
         });
 
         // 运维监控与调度域

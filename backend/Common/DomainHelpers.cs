@@ -37,6 +37,27 @@ public static class BusinessLabels
         _ => status.ToString()
     };
 
+    /// <summary>线索状态中文文案。</summary>
+    public static string LeadStatus(LeadStatus status) => status switch
+    {
+        Domain.Enums.LeadStatus.NEW => "新建",
+        Domain.Enums.LeadStatus.FOLLOWING => "跟进中",
+        Domain.Enums.LeadStatus.CONVERTED => "已转商机",
+        Domain.Enums.LeadStatus.INVALID => "无效",
+        _ => status.ToString()
+    };
+
+    /// <summary>商机阶段中文文案，用于阶段流转校验错误提示与备注记录。</summary>
+    public static string OpportunityStage(OpportunityStage stage) => stage switch
+    {
+        Domain.Enums.OpportunityStage.QUALIFICATION => "需求确认",
+        Domain.Enums.OpportunityStage.PROPOSAL => "方案报价",
+        Domain.Enums.OpportunityStage.NEGOTIATION => "商务谈判",
+        Domain.Enums.OpportunityStage.WON => "赢单",
+        Domain.Enums.OpportunityStage.LOST => "输单",
+        _ => stage.ToString()
+    };
+
     /// <summary>根据业务类型返回默认下游请求服务名。</summary>
     public static string DefaultRequestService(BusinessType type) => type switch
     {

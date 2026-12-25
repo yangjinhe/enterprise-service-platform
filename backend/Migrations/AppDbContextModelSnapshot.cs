@@ -221,6 +221,195 @@ namespace EnterpriseServicePlatform.Migrations
                     b.ToTable("biz_document_audits", (string)null);
                 });
 
+            modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.BizLead", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasColumnName("id");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("CompanyName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("varchar(150)")
+                        .HasColumnName("company_name");
+
+                    b.Property<string>("ContactName")
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)")
+                        .HasColumnName("contact_name");
+
+                    b.Property<string>("ContactPhone")
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)")
+                        .HasColumnName("contact_phone");
+
+                    b.Property<DateTime?>("ConvertedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("converted_at");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<decimal>("EstimatedAmount")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("estimated_amount");
+
+                    b.Property<string>("LeadNo")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)")
+                        .HasColumnName("lead_no");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("varchar(150)")
+                        .HasColumnName("name");
+
+                    b.Property<int>("OwnerId")
+                        .HasColumnType("int")
+                        .HasColumnName("owner_id");
+
+                    b.Property<string>("Remark")
+                        .HasMaxLength(500)
+                        .HasColumnType("varchar(500)")
+                        .HasColumnName("remark");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("source");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("status");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("LeadNo")
+                        .IsUnique();
+
+                    b.HasIndex("OwnerId");
+
+                    b.ToTable("biz_leads", (string)null);
+                });
+
+            modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.BizOpportunity", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasColumnName("id");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("CompanyName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("varchar(150)")
+                        .HasColumnName("company_name");
+
+                    b.Property<string>("ContactName")
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)")
+                        .HasColumnName("contact_name");
+
+                    b.Property<string>("ContactPhone")
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)")
+                        .HasColumnName("contact_phone");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<int?>("CustomerId")
+                        .HasColumnType("int")
+                        .HasColumnName("customer_id");
+
+                    b.Property<decimal>("EstimatedAmount")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("estimated_amount");
+
+                    b.Property<DateTime?>("ExpectedCloseDate")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("expected_close_date");
+
+                    b.Property<int?>("LeadId")
+                        .HasColumnType("int")
+                        .HasColumnName("lead_id");
+
+                    b.Property<string>("OppNo")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)")
+                        .HasColumnName("opp_no");
+
+                    b.Property<int?>("OrderId")
+                        .HasColumnType("int")
+                        .HasColumnName("order_id");
+
+                    b.Property<int>("OwnerId")
+                        .HasColumnType("int")
+                        .HasColumnName("owner_id");
+
+                    b.Property<string>("Remark")
+                        .HasMaxLength(500)
+                        .HasColumnType("varchar(500)")
+                        .HasColumnName("remark");
+
+                    b.Property<string>("Stage")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("stage");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("varchar(150)")
+                        .HasColumnName("title");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("updated_at");
+
+                    b.Property<DateTime?>("WonAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("won_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("CustomerId");
+
+                    b.HasIndex("LeadId")
+                        .IsUnique();
+
+                    b.HasIndex("OppNo")
+                        .IsUnique();
+
+                    b.HasIndex("OrderId");
+
+                    b.HasIndex("OwnerId");
+
+                    b.ToTable("biz_opportunities", (string)null);
+                });
+
             modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.BizOrder", b =>
                 {
                     b.Property<int>("Id")
@@ -245,6 +434,10 @@ namespace EnterpriseServicePlatform.Migrations
                     b.Property<DateTime?>("DeliveryDate")
                         .HasColumnType("datetime(6)")
                         .HasColumnName("delivery_date");
+
+                    b.Property<int?>("OpportunityId")
+                        .HasColumnType("int")
+                        .HasColumnName("opportunity_id");
 
                     b.Property<string>("OrderNo")
                         .IsRequired()
@@ -280,6 +473,8 @@ namespace EnterpriseServicePlatform.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CustomerId");
+
+                    b.HasIndex("OpportunityId");
 
                     b.HasIndex("OrderNo")
                         .IsUnique();
@@ -569,6 +764,76 @@ namespace EnterpriseServicePlatform.Migrations
                         .IsUnique();
 
                     b.ToTable("ops_sync_tasks", (string)null);
+                });
+
+            modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.PerfMonthlyTarget", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasColumnName("id");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("BonusBase")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("bonus_base");
+
+                    b.Property<decimal>("CommissionRate")
+                        .HasColumnType("decimal(5,2)")
+                        .HasColumnName("commission_rate");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<int>("CreatedBy")
+                        .HasColumnType("int")
+                        .HasColumnName("created_by");
+
+                    b.Property<int>("LeadTargetCount")
+                        .HasColumnType("int")
+                        .HasColumnName("lead_target_count");
+
+                    b.Property<string>("Month")
+                        .IsRequired()
+                        .HasMaxLength(7)
+                        .HasColumnType("varchar(7)")
+                        .HasColumnName("month");
+
+                    b.Property<int>("OpportunityTargetCount")
+                        .HasColumnType("int")
+                        .HasColumnName("opportunity_target_count");
+
+                    b.Property<decimal>("OrderTargetAmount")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("order_target_amount");
+
+                    b.Property<int>("OrderTargetCount")
+                        .HasColumnType("int")
+                        .HasColumnName("order_target_count");
+
+                    b.Property<string>("Remark")
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)")
+                        .HasColumnName("remark");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("updated_at");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("Month", "UserId")
+                        .IsUnique();
+
+                    b.ToTable("perf_monthly_targets", (string)null);
                 });
 
             modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.SysDepartment", b =>
@@ -889,6 +1154,23 @@ namespace EnterpriseServicePlatform.Migrations
                     b.Navigation("Document");
                 });
 
+            modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.BizOpportunity", b =>
+                {
+                    b.HasOne("EnterpriseServicePlatform.Domain.Entities.BizCustomer", "Customer")
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("EnterpriseServicePlatform.Domain.Entities.BizLead", "Lead")
+                        .WithOne("Opportunity")
+                        .HasForeignKey("EnterpriseServicePlatform.Domain.Entities.BizOpportunity", "LeadId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Customer");
+
+                    b.Navigation("Lead");
+                });
+
             modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.BizOrder", b =>
                 {
                     b.HasOne("EnterpriseServicePlatform.Domain.Entities.BizCustomer", "Customer")
@@ -897,7 +1179,14 @@ namespace EnterpriseServicePlatform.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("EnterpriseServicePlatform.Domain.Entities.BizOpportunity", "Opportunity")
+                        .WithMany()
+                        .HasForeignKey("OpportunityId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Customer");
+
+                    b.Navigation("Opportunity");
                 });
 
             modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.OpsJobLog", b =>
@@ -909,6 +1198,17 @@ namespace EnterpriseServicePlatform.Migrations
                         .IsRequired();
 
                     b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.PerfMonthlyTarget", b =>
+                {
+                    b.HasOne("EnterpriseServicePlatform.Domain.Entities.SysUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.SysRolePermission", b =>
@@ -956,6 +1256,11 @@ namespace EnterpriseServicePlatform.Migrations
             modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.BizDocument", b =>
                 {
                     b.Navigation("Audits");
+                });
+
+            modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.BizLead", b =>
+                {
+                    b.Navigation("Opportunity");
                 });
 
             modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.OpsScheduledJob", b =>

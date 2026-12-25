@@ -32,8 +32,11 @@ public class BizOrder
     public string? Remark { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.Now;
     public DateTime UpdatedAt { get; set; } = DateTime.Now;
+    /// <summary>关联商机（可空）；订单创建时挂接商机会自动把商机推进为赢单。</summary>
+    public int? OpportunityId { get; set; }
 
     public BizCustomer? Customer { get; set; }
+    public BizOpportunity? Opportunity { get; set; }
 }
 
 /// <summary>核心业务单据（审批流主体），PayloadJson 保存业务扩展载荷。</summary>

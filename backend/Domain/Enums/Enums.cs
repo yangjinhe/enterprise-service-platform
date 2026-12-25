@@ -101,3 +101,33 @@ public enum TriggerType
     AUTO,
     MANUAL
 }
+
+/// <summary>线索来源渠道。</summary>
+public enum LeadSource
+{
+    PHONE,
+    WEBSITE,
+    REFERRAL,
+    EXHIBITION,
+    ADS,
+    OTHER
+}
+
+/// <summary>线索状态：新建/跟进中可编辑与转商机，CONVERTED 与 INVALID 为终态。</summary>
+public enum LeadStatus
+{
+    NEW,
+    FOLLOWING,
+    CONVERTED,
+    INVALID
+}
+
+/// <summary>商机阶段：需求确认 → 方案报价 → 商务谈判 → 赢单/输单，输单可重新激活。</summary>
+public enum OpportunityStage
+{
+    QUALIFICATION,
+    PROPOSAL,
+    NEGOTIATION,
+    WON,
+    LOST
+}

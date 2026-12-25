@@ -24,6 +24,9 @@ export type JobLastStatus = 'IDLE' | 'SUCCESS' | 'FAILED'
 export type JobLogStatus = 'SUCCESS' | 'FAILED'
 export type TriggerType = 'AUTO' | 'MANUAL'
 export type PermissionType = 'MENU' | 'BUTTON'
+export type LeadSource = 'PHONE' | 'WEBSITE' | 'REFERRAL' | 'EXHIBITION' | 'ADS' | 'OTHER'
+export type LeadStatus = 'NEW' | 'FOLLOWING' | 'CONVERTED' | 'INVALID'
+export type OpportunityStage = 'QUALIFICATION' | 'PROPOSAL' | 'NEGOTIATION' | 'WON' | 'LOST'
 
 export interface UserProfile {
   id: number
@@ -172,6 +175,9 @@ export interface OrderItem {
   settlementDocId: number | null
   settlementDocNo: string | null
   settlementDocStatus: DocumentStatus | null
+  opportunityId: number | null
+  opportunityNo: string | null
+  opportunityTitle: string | null
 }
 
 export interface SaveOrderPayload {
@@ -179,6 +185,193 @@ export interface SaveOrderPayload {
   title: string
   amount: number
   deliveryDate?: string | null
+  remark?: string | null
+  opportunityId?: number | null
+}
+
+export interface CommonUserOption {
+  id: number
+  username: string
+  realName: string
+  deptName: string | null
+}
+
+export interface LeadItem {
+  id: number
+  leadNo: string
+  name: string
+  companyName: string
+  contactName: string | null
+  contactPhone: string | null
+  source: LeadSource
+  estimatedAmount: number
+  ownerId: number
+  ownerName: string
+  status: LeadStatus
+  remark: string | null
+  convertedAt: string | null
+  opportunityId: number | null
+  opportunityNo: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SaveLeadPayload {
+  name: string
+  companyName: string
+  contactName?: string | null
+  contactPhone?: string | null
+  source: LeadSource | ''
+  estimatedAmount: number
+  ownerId?: number | null
+  status?: LeadStatus
+  remark?: string | null
+}
+
+export interface ConvertLeadPayload {
+  title?: string
+  customerId?: number | null
+  estimatedAmount?: number | null
+  expectedCloseDate?: string | null
+}
+
+export interface OpportunityItem {
+  id: number
+  oppNo: string
+  title: string
+  leadId: number | null
+  leadName: string | null
+  customerId: number | null
+  customerName: string | null
+  companyName: string
+  contactName: string | null
+  contactPhone: string | null
+  estimatedAmount: number
+  stage: OpportunityStage
+  ownerId: number
+  ownerName: string
+  expectedCloseDate: string | null
+  wonAt: string | null
+  orderId: number | null
+  orderNo: string | null
+  remark: string | null
+  createdAt: string
+  updatedAt: string
+  allowedNextStages: OpportunityStage[]
+}
+
+export interface OpportunityOption {
+  id: number
+  oppNo: string
+  title: string
+  companyName: string
+  customerId: number | null
+  estimatedAmount: number
+  stage: OpportunityStage
+  expectedCloseDate: string | null
+  orderId: number | null
+}
+
+export interface SaveOpportunityPayload {
+  title: string
+  customerId?: number | null
+  companyName?: string | null
+  contactName?: string | null
+  contactPhone?: string | null
+  estimatedAmount: number
+  ownerId?: number | null
+  expectedCloseDate?: string | null
+  remark?: string | null
+}
+
+export interface PerformanceWeights {
+  lead: number
+  opportunity: number
+  orderCount: number
+  orderAmount: number
+}
+
+export interface PerformanceItem {
+  targetId: number
+  userId: number
+  username: string
+  realName: string
+  deptName: string | null
+  month: string
+  leadTargetCount: number
+  leadActualCount: number
+  leadRate: number
+  opportunityTargetCount: number
+  opportunityActualCount: number
+  opportunityRate: number
+  orderTargetCount: number
+  orderActualCount: number
+  orderCountRate: number
+  orderTargetAmount: number
+  orderActualAmount: number
+  orderAmountRate: number
+  wonOpportunityCount: number
+  wonOpportunityAmount: number
+  compositeRate: number
+  score: number
+  grade: string
+  commissionRate: number
+  bonusBase: number
+  bonusMultiplier: number
+  commissionAmount: number
+  performanceBonus: number
+  totalPayable: number
+  targetRemark: string | null
+  updatedAt: string
+}
+
+export interface UnconfiguredUser {
+  userId: number
+  username: string
+  realName: string
+  deptName: string | null
+}
+
+export interface PerformanceTotals {
+  targetUserCount: number
+  completedOrderCount: number
+  completedOrderAmount: number
+  totalCommission: number
+  totalBonus: number
+  totalPayable: number
+  avgScore: number
+}
+
+export interface PerformanceSummary {
+  month: string
+  monthStart: string
+  monthEnd: string
+  viewAll: boolean
+  weights: PerformanceWeights
+  items: PerformanceItem[]
+  unconfiguredUsers: UnconfiguredUser[]
+  totals: PerformanceTotals
+  generatedAt: string
+}
+
+export interface PerformanceDetail {
+  item: PerformanceItem
+  weights: PerformanceWeights
+  leads: LeadItem[]
+  opportunities: OpportunityItem[]
+  orders: OrderItem[]
+  generatedAt: string
+}
+
+export interface SavePerformanceTargetPayload {
+  month: string
+  userId: number | null
+  leadTargetCount: number
+  opportunityTargetCount: number
+  orderTargetCount: number
+  orderTargetAmount: number
+  commissionRate: number
+  bonusBase: number
   remark?: string | null
 }
 

@@ -5,8 +5,11 @@ import type {
   DocumentStatus,
   JobLastStatus,
   JobLogStatus,
+  LeadSource,
+  LeadStatus,
   NodeHealthStatus,
   NodeType,
+  OpportunityStage,
   OrderStatus,
   SyncTaskStatus,
   TriggerType
@@ -164,4 +167,68 @@ export const JOB_HANDLER_OPTIONS = [
   { value: 'ApiLogCleanupHandler', label: 'API 日志清理（ApiLogCleanupHandler）' }
 ]
 
-export const OPERATION_LOG_MODULES = ['认证', '业务单据', '客户管理', '订单管理', '数据同步', '服务节点', '任务调度', '组织管理', '用户管理', '角色权限']
+export const OPERATION_LOG_MODULES = ['认证', '业务单据', '客户管理', '订单管理', '线索管理', '商机管理', '绩效管理', '数据同步', '服务节点', '任务调度', '组织管理', '用户管理', '角色权限']
+
+// ---------- 线索、商机与绩效 ----------
+export const LEAD_SOURCE_LABELS: Record<LeadSource, string> = {
+  PHONE: '电话咨询',
+  WEBSITE: '官网留资',
+  REFERRAL: '老客户转介绍',
+  EXHIBITION: '展会活动',
+  ADS: '广告投放',
+  OTHER: '其他渠道'
+}
+
+export const LEAD_SOURCE_OPTIONS = (Object.keys(LEAD_SOURCE_LABELS) as LeadSource[]).map((value) => ({
+  value,
+  label: LEAD_SOURCE_LABELS[value]
+}))
+
+export const LEAD_STATUS_LABELS: Record<LeadStatus, string> = {
+  NEW: '新建',
+  FOLLOWING: '跟进中',
+  CONVERTED: '已转商机',
+  INVALID: '无效'
+}
+
+export const LEAD_STATUS_TAG: Record<LeadStatus, TagType> = {
+  NEW: 'primary',
+  FOLLOWING: 'warning',
+  CONVERTED: 'success',
+  INVALID: 'info'
+}
+
+export const LEAD_STATUS_OPTIONS = (Object.keys(LEAD_STATUS_LABELS) as LeadStatus[]).map((value) => ({
+  value,
+  label: LEAD_STATUS_LABELS[value]
+}))
+
+export const OPPORTUNITY_STAGE_LABELS: Record<OpportunityStage, string> = {
+  QUALIFICATION: '需求确认',
+  PROPOSAL: '方案报价',
+  NEGOTIATION: '商务谈判',
+  WON: '赢单',
+  LOST: '输单'
+}
+
+export const OPPORTUNITY_STAGE_TAG: Record<OpportunityStage, TagType> = {
+  QUALIFICATION: 'info',
+  PROPOSAL: 'primary',
+  NEGOTIATION: 'warning',
+  WON: 'success',
+  LOST: 'danger'
+}
+
+export const OPPORTUNITY_STAGE_OPTIONS = (Object.keys(OPPORTUNITY_STAGE_LABELS) as OpportunityStage[]).map((value) => ({
+  value,
+  label: OPPORTUNITY_STAGE_LABELS[value]
+}))
+
+/** 绩效等级对应标签颜色：S 金色、A 绿色、B 蓝色、C 橙色、D 红色。 */
+export function performanceGradeTag(grade: string): TagType {
+  if (grade === 'S') return 'warning'
+  if (grade === 'A') return 'success'
+  if (grade === 'B') return 'primary'
+  if (grade === 'C') return 'warning'
+  return 'danger'
+}

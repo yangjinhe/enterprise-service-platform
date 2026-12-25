@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { getCustomerOptionsApi } from '@/api/customers'
+import { getOpportunityApi, getOpportunityOptionsApi } from '@/api/opportunities'
 import {
   changeOrderStatusApi,
   createOrderApi,
@@ -12,7 +13,7 @@ import {
 } from '@/api/orders'
 import { useUserStore } from '@/stores/user'
 import { useNarrowScreen } from '@/composables/useViewport'
-import type { CustomerOption, OrderItem, OrderStatus } from '@/types'
+import type { CustomerOption, OpportunityItem, OpportunityOption, OrderItem, OrderStatus } from '@/types'
 import {
   DOC_STATUS_LABELS,
   DOC_STATUS_TAG,
@@ -37,6 +38,7 @@ const page = ref(1)
 const pageSize = ref(10)
 const actionLoadingId = ref<number | null>(null)
 const customerOptions = ref<CustomerOption[]>([])
+const opportunityOptions = ref<OpportunityOption[]>([])
 const filters = reactive<{ keyword: string; status: OrderStatus | ''; customerId: number | '' }>({
   keyword: '',
   status: '',
@@ -55,12 +57,14 @@ const form = reactive<{
   amount: number | undefined
   deliveryDate: string
   remark: string
+  opportunityId: number | undefined
 }>({
   customerId: undefined,
   title: '',
   amount: undefined,
   deliveryDate: '',
-  remark: ''
+  remark: '',
+  opportunityId: undefined
 })
 
 const rules: FormRules = {
@@ -79,6 +83,35 @@ const rules: FormRules = {
       trigger: 'change'
     }
   ]
+}
+
+// 下拉选项：可关联商机为“未输单且未转订单”；编辑已关联商机的订单时补充当前商机，避免下拉只显示 ID。
+const opportunitySelectOptions = computed<OpportunityOption[]>(() => {
+  const list = [...opportunityOptions.value]
+  const editing = editingOrder.value
+  if (editing?.opportunityId && !list.some((item) => item.id === editing.opportunityId)) {
+    list.unshift({
+      id: editing.opportunityId,
+      oppNo: editing.opportunityNo ?? '',
+      title: editing.opportunityTitle ?? '',
+      companyName: editing.customerName,
+      customerId: editing.customerId,
+      estimatedAmount: Number(editing.amount),
+      stage: 'WON',
+      expectedCloseDate: null,
+      orderId: editing.id
+    })
+  }
+  return list
+})
+
+/** 选择关联商机后，若订单标题/金额/客户尚未填写则用商机信息自动带出，减少重复录入。 */
+function handleOpportunityChange(value: number | undefined) {
+  const opportunity = opportunitySelectOptions.value.find((item) => item.id === value)
+  if (!opportunity) return
+  if (!form.title.trim()) form.title = opportunity.title
+  if (form.amount === undefined || form.amount === null) form.amount = Number(opportunity.estimatedAmount)
+  if (!form.customerId && opportunity.customerId) form.customerId = opportunity.customerId
 }
 
 // 当前选中客户的授信信息；编辑订单时若未更换客户，需要把本单已占用的额度加回“可用额度”。
@@ -127,6 +160,19 @@ async function loadCustomerOptions() {
   }
 }
 
+/** 加载可关联商机选项（当前用户需有商机查看权限，失败时静默留空）。 */
+async function loadOpportunityOptions() {
+  if (!userStore.can('biz:opportunity:view')) {
+    opportunityOptions.value = []
+    return
+  }
+  try {
+    opportunityOptions.value = await getOpportunityOptionsApi()
+  } catch {
+    opportunityOptions.value = []
+  }
+}
+
 function handleSearch() {
   page.value = 1
   void loadOrders()
@@ -134,30 +180,33 @@ function handleSearch() {
 
 /** 重置筛选；若地址栏带有 customerId 则清空 query，由 watch 统一触发加载。 */
 function handleReset() {
+  const hasQuery = Boolean(route.query.customerId || route.query.keyword || route.query.opportunityId)
   filters.keyword = ''
   filters.status = ''
   filters.customerId = ''
   page.value = 1
-  if (route.query.customerId) {
+  if (hasQuery) {
     void router.replace({ path: '/orders' })
   } else {
     void loadOrders()
   }
 }
 
-/** 打开新建订单对话框。 */
-async function openCreate() {
+/** 打开新建订单对话框；传入商机时预填标题、金额、客户与关联商机（商机页“转订单”）。 */
+async function openCreate(prefill?: OpportunityItem) {
   dialogMode.value = 'create'
   editingOrder.value = null
-  form.customerId = undefined
-  form.title = ''
-  form.amount = undefined
+  form.customerId = prefill?.customerId ?? undefined
+  form.title = prefill?.title ?? ''
+  form.amount = prefill ? Number(prefill.estimatedAmount) : undefined
   form.deliveryDate = ''
   form.remark = ''
+  form.opportunityId = prefill?.id
   dialogVisible.value = true
   await nextTick()
   formRef.value?.clearValidate()
   void loadCustomerOptions()
+  void loadOpportunityOptions()
 }
 
 /** 打开编辑订单对话框并回填当前行数据。 */
@@ -169,10 +218,12 @@ async function openEdit(row: OrderItem) {
   form.amount = Number(row.amount)
   form.deliveryDate = row.deliveryDate ? row.deliveryDate.slice(0, 10) : ''
   form.remark = row.remark ?? ''
+  form.opportunityId = row.opportunityId ?? undefined
   dialogVisible.value = true
   await nextTick()
   formRef.value?.clearValidate()
   void loadCustomerOptions()
+  void loadOpportunityOptions()
 }
 
 /** 校验并提交订单表单。 */
@@ -187,7 +238,8 @@ async function submitForm() {
       title: form.title.trim(),
       amount: Number(form.amount ?? 0),
       deliveryDate: form.deliveryDate || null,
-      remark: form.remark.trim() || null
+      remark: form.remark.trim() || null,
+      opportunityId: form.opportunityId ?? null
     }
     if (dialogMode.value === 'create') {
       const created = await createOrderApi(payload)
@@ -327,16 +379,38 @@ function settlementStatusTag(status: OrderItem['settlementDocStatus']): TagType 
   return status ? DOC_STATUS_TAG[status] : 'info'
 }
 
-// 从客户管理点击“查看订单”进入时，按 query.customerId 预置客户筛选。
+// 路由 query 联动：客户页“查看订单”带 customerId，商机页“查看订单”带 keyword（订单号），进入时重置其它筛选并按条件加载。
 watch(
-  () => route.query.customerId,
-  (value) => {
-    if (typeof value === 'string' && value) {
-      const customerId = Number(value)
-      if (!Number.isNaN(customerId)) filters.customerId = customerId
+  () => [route.query.customerId, route.query.keyword] as const,
+  ([customerId, keyword]) => {
+    filters.keyword = typeof keyword === 'string' ? keyword : ''
+    filters.status = ''
+    if (typeof customerId === 'string' && customerId) {
+      const parsed = Number(customerId)
+      filters.customerId = Number.isNaN(parsed) ? '' : parsed
+    } else {
+      filters.customerId = ''
     }
     page.value = 1
     void loadOrders()
+  },
+  { immediate: true }
+)
+
+// 商机页“转订单”带 opportunityId 进入时，拉取商机并自动打开新建订单对话框完成预填。
+watch(
+  () => route.query.opportunityId,
+  async (value) => {
+    if (typeof value !== 'string' || !value) return
+    const opportunityId = Number(value)
+    if (Number.isNaN(opportunityId) || !userStore.can('biz:order:create')) return
+    try {
+      const opportunity = await getOpportunityApi(opportunityId)
+      await Promise.all([loadCustomerOptions(), loadOpportunityOptions()])
+      await openCreate(opportunity)
+    } catch {
+      // 商机不存在或无查看权限时，错误提示由 Axios 拦截器统一弹出。
+    }
   },
   { immediate: true }
 )
@@ -354,7 +428,7 @@ onMounted(() => {
         <p>创建订单时实时校验客户授信额度；订单完成时在同一事务内自动生成待审核结算单，也可对已完成订单手动发起结算。</p>
       </div>
       <div class="page-actions">
-        <el-button v-if="userStore.can('biz:order:create')" type="primary" @click="openCreate">
+        <el-button v-if="userStore.can('biz:order:create')" type="primary" @click="openCreate()">
           <el-icon><Plus /></el-icon>新建订单
         </el-button>
       </div>
@@ -402,7 +476,8 @@ onMounted(() => {
         <el-table-column label="订单标题" min-width="170" show-overflow-tooltip>
           <template #default="{ row }">
             <div class="cell-main">{{ row.title }}</div>
-            <div v-if="row.remark" class="cell-sub">{{ row.remark }}</div>
+            <div v-if="row.opportunityNo" class="cell-sub opp-sub">关联商机：<span class="mono">{{ row.opportunityNo }}</span></div>
+            <div v-else-if="row.remark" class="cell-sub">{{ row.remark }}</div>
           </template>
         </el-table-column>
         <el-table-column label="订单金额" width="114" align="right">
@@ -528,6 +603,26 @@ onMounted(() => {
           </div>
         </el-form-item>
 
+        <el-form-item label="关联商机（选填）">
+          <el-select
+            v-model="form.opportunityId"
+            filterable
+            clearable
+            :disabled="Boolean(editingOrder?.opportunityId)"
+            :placeholder="editingOrder?.opportunityId ? '订单已关联商机，不可更换' : '选择未输单且尚未转订单的商机'"
+            style="width: 100%"
+            @change="handleOpportunityChange"
+          >
+            <el-option
+              v-for="opportunity in opportunitySelectOptions"
+              :key="opportunity.id"
+              :label="`${opportunity.oppNo} · ${opportunity.title} · ${opportunity.companyName}`"
+              :value="opportunity.id"
+            />
+          </el-select>
+          <div class="form-hint">选填。关联后保存订单时，商机会自动标记为“赢单”并回写订单号，订单负责人同步为商机归属销售；订单完成后的成交指标自动计入其绩效。</div>
+        </el-form-item>
+
         <el-form-item label="订单标题" prop="title">
           <el-input v-model="form.title" maxlength="200" show-word-limit placeholder="请输入订单标题" />
         </el-form-item>
@@ -567,6 +662,10 @@ onMounted(() => {
   font-variant-numeric: tabular-nums;
   font-weight: 650;
   color: #0f172a;
+}
+
+.opp-sub {
+  color: #2563eb;
 }
 
 .settlement-link {
@@ -620,6 +719,14 @@ onMounted(() => {
   font-size: 12px;
   line-height: 1.5;
   color: #d97706;
+}
+
+.form-hint {
+  width: 100%;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #94a3b8;
 }
 
 .form-grid {

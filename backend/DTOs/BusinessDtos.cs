@@ -155,6 +155,9 @@ public class OrderDto
     public int? SettlementDocId { get; set; }
     public string? SettlementDocNo { get; set; }
     public DocumentStatus? SettlementDocStatus { get; set; }
+    public int? OpportunityId { get; set; }
+    public string? OpportunityNo { get; set; }
+    public string? OpportunityTitle { get; set; }
 }
 
 /// <summary>订单列表筛选与分页条件。</summary>
@@ -177,6 +180,9 @@ public class SaveOrderRequest
 
     public decimal Amount { get; set; }
     public DateTime? DeliveryDate { get; set; }
+
+    /// <summary>关联商机 ID（选填）；关联后商机会被推进为赢单，并记录反向订单号。</summary>
+    public int? OpportunityId { get; set; }
 
     [StringLength(500, ErrorMessage = "备注不能超过 500 个字符")]
     public string? Remark { get; set; }

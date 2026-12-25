@@ -181,7 +181,7 @@ async function handleLogin() {
           </p>
         </div>
       </div>
-      <div class="login-copy">© 2026 Enterprise Service Platform · v1.0.0</div>
+      <div class="login-copy">© 2026 Enterprise Service Platform · v1.1.0</div>
     </section>
   </div>
 </template>

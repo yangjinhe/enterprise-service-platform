@@ -41,6 +41,9 @@ builder.Services.AddScoped<DocumentService>();
 builder.Services.AddScoped<CustomerService>();
 builder.Services.AddScoped<SettlementService>();
 builder.Services.AddScoped<OrderService>();
+builder.Services.AddScoped<LeadService>();
+builder.Services.AddScoped<OpportunityService>();
+builder.Services.AddScoped<PerformanceService>();
 builder.Services.AddScoped<DashboardService>();
 builder.Services.AddScoped<AnalyticsService>();
 builder.Services.AddScoped<ISyncTaskHandler, SyncOrderSettlementHandler>();
@@ -210,7 +213,7 @@ app.MapGet("/api/health", (IConfiguration config) => ApiResponse.Ok(new
 {
     status = "ok",
     service = "EnterpriseServicePlatform",
-    version = "1.0.0",
+    version = "1.1.0",
     database = $"MySQL {versionText}",
     serverTime = DateTime.Now
 })).AllowAnonymous();

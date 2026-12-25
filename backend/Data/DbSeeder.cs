@@ -16,6 +16,8 @@ public class DbSeeder
     private record PermSeed(string Code, string Name, PermissionType Type, string? RoutePath, int SortOrder, PermSeed[]? Children = null);
     private record OrderSeed(int CustomerIndex, string Title, decimal Amount, OrderStatus Status, int DaysAgo, int Hour, int Minute, string? Remark, DocumentStatus? SettlementStatus);
     private record DocSeed(BusinessType Type, string Title, DocumentStatus Status, int DaysAgo, int Hour, int Minute, int ApplicantIndex, decimal? Amount, string? RejectComment, string? PayloadJson);
+    private record LeadSeed(string Name, int CustomerIndex, string ContactName, string ContactPhone, LeadSource Source, decimal EstimatedAmount, int OwnerIndex, LeadStatus Status, string? Remark, int? ConvertedOppIndex, string? CompanyNameOverride = null);
+    private record OppSeed(string Title, int? LeadSeedIndex, int CustomerIndex, OpportunityStage Stage, decimal EstimatedAmount, int OwnerIndex, string? Remark);
     private record UserSeed(string Username, string RealName, string Password, string RoleCode, int DeptIndex, string Email, string Phone, DateTime? LastLoginAt);
 
     private readonly AppDbContext _db;
@@ -66,6 +68,9 @@ public class DbSeeder
             await SeedOperationLogsAsync(now, userIds);
         }
 
+        // 绩效/线索/商机扩展：既支持新库全量初始化，也支持旧库升级后自动补齐权限、菜单与种子数据。
+        await SeedPerformanceExtensionAsync(now, userIds);
+
         await tx.CommitAsync();
     }
 
@@ -110,7 +115,7 @@ public class DbSeeder
         var auditorCodes = new[]
         {
             "dashboard:view", "biz:doc:view", "biz:doc:audit", "biz:doc:complete", "biz:doc:export",
-            "biz:customer:view", "biz:order:view", "biz:analytics:view",
+            "biz:customer:view", "biz:order:view", "biz:lead:view", "biz:opportunity:view", "perf:view", "biz:analytics:view",
             "ops:api:view", "ops:node:view", "ops:sync:view", "ops:job:view", "ops:job:log"
         };
         var operatorCodes = new[]
@@ -118,6 +123,7 @@ public class DbSeeder
             "dashboard:view", "biz:doc:view", "biz:doc:create", "biz:doc:edit", "biz:doc:delete", "biz:doc:submit", "biz:doc:export",
             "biz:customer:view", "biz:customer:create", "biz:customer:edit", "biz:customer:delete",
             "biz:order:view", "biz:order:create", "biz:order:edit", "biz:order:status", "biz:order:settlement",
+            "biz:lead:view", "biz:lead:manage", "biz:opportunity:view", "biz:opportunity:manage", "perf:view",
             "biz:analytics:view"
         };
 
@@ -199,7 +205,19 @@ public class DbSeeder
                     Button("biz:order:create", "新增订单", 1), Button("biz:order:edit", "编辑订单", 2),
                     Button("biz:order:status", "更新订单状态", 3), Button("biz:order:settlement", "发起结算单", 4)
                 }),
-                new PermSeed("biz:analytics:view", "业务数据分析", PermissionType.MENU, "/analytics", 4)
+                new PermSeed("biz:lead:view", "线索管理", PermissionType.MENU, "/leads", 4, new[]
+                {
+                    Button("biz:lead:manage", "维护线索与转商机", 1)
+                }),
+                new PermSeed("biz:opportunity:view", "商机管理", PermissionType.MENU, "/opportunities", 5, new[]
+                {
+                    Button("biz:opportunity:manage", "维护商机与阶段推进", 1)
+                }),
+                new PermSeed("perf:view", "绩效自动核算", PermissionType.MENU, "/performance", 6, new[]
+                {
+                    Button("perf:target:manage", "录入与调整指标", 1), Button("perf:view:all", "查看全员绩效", 2)
+                }),
+                new PermSeed("biz:analytics:view", "业务数据分析", PermissionType.MENU, "/analytics", 7)
             }),
             new PermSeed("menu:ops", "C# 后端服务管理", PermissionType.MENU, null, 3, new[]
             {
@@ -717,5 +735,275 @@ public class DbSeeder
         }
         _db.SysOperationLogs.AddRange(logs);
         await _db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// 绩效/线索/商机扩展的幂等初始化：旧库升级后自动补充新权限与角色授权，并在新表为空时写入演示数据。
+    /// 新库首次启动时基线种子已包含新权限，本方法只负责写入线索、商机与月度指标。
+    /// </summary>
+    private async Task SeedPerformanceExtensionAsync(DateTime now, Dictionary<string, int> userIds)
+    {
+        if (!await _db.SysPermissions.AnyAsync(p => p.Code == "perf:view"))
+        {
+            await AddPerformancePermissionsAsync();
+        }
+        if (!await _db.BizLeads.AnyAsync() && !await _db.BizOpportunities.AnyAsync())
+        {
+            await SeedPipelineAsync(now, userIds);
+        }
+        if (!await _db.PerfMonthlyTargets.AnyAsync())
+        {
+            await SeedTargetsAsync(now, userIds);
+        }
+    }
+
+    /// <summary>旧库升级路径：向 menu:biz 下追加线索/商机/绩效菜单与按钮权限，并授予内置角色。</summary>
+    private async Task AddPerformancePermissionsAsync()
+    {
+        var parentId = await _db.SysPermissions.Where(p => p.Code == "menu:biz").Select(p => p.Id).FirstOrDefaultAsync();
+        if (parentId == 0)
+        {
+            throw new InvalidOperationException("缺少 menu:biz 权限分组，无法初始化线索/商机/绩效扩展权限");
+        }
+
+        var codeToId = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var menus = new (string Code, string Name, string Route, int Sort, (string Code, string Name)[] Buttons)[]
+        {
+            ("biz:lead:view", "线索管理", "/leads", 4, new[] { ("biz:lead:manage", "维护线索与转商机") }),
+            ("biz:opportunity:view", "商机管理", "/opportunities", 5, new[] { ("biz:opportunity:manage", "维护商机与阶段推进") }),
+            ("perf:view", "绩效自动核算", "/performance", 6, new[] { ("perf:target:manage", "录入与调整指标"), ("perf:view:all", "查看全员绩效") })
+        };
+        foreach (var menu in menus)
+        {
+            var menuEntity = new SysPermission
+            {
+                ParentId = parentId,
+                Code = menu.Code,
+                Name = menu.Name,
+                Type = PermissionType.MENU,
+                RoutePath = menu.Route,
+                SortOrder = menu.Sort
+            };
+            _db.SysPermissions.Add(menuEntity);
+            await _db.SaveChangesAsync();
+            codeToId[menu.Code] = menuEntity.Id;
+            var order = 1;
+            foreach (var button in menu.Buttons)
+            {
+                var buttonEntity = new SysPermission
+                {
+                    ParentId = menuEntity.Id,
+                    Code = button.Code,
+                    Name = button.Name,
+                    Type = PermissionType.BUTTON,
+                    RoutePath = null,
+                    SortOrder = order++
+                };
+                _db.SysPermissions.Add(buttonEntity);
+                await _db.SaveChangesAsync();
+                codeToId[button.Code] = buttonEntity.Id;
+            }
+        }
+
+        var roles = await _db.SysRoles.Where(r => r.Code == "ADMIN" || r.Code == "AUDITOR" || r.Code == "OPERATOR").ToListAsync();
+        var grants = new Dictionary<string, string[]>
+        {
+            ["ADMIN"] = new[] { "biz:lead:view", "biz:lead:manage", "biz:opportunity:view", "biz:opportunity:manage", "perf:view", "perf:target:manage", "perf:view:all" },
+            ["AUDITOR"] = new[] { "biz:lead:view", "biz:opportunity:view", "perf:view" },
+            ["OPERATOR"] = new[] { "biz:lead:view", "biz:lead:manage", "biz:opportunity:view", "biz:opportunity:manage", "perf:view" }
+        };
+        foreach (var role in roles)
+        {
+            if (!grants.TryGetValue(role.Code, out var codes)) continue;
+            foreach (var code in codes)
+            {
+                _db.SysRolePermissions.Add(new SysRolePermission { RoleId = role.Id, PermissionId = codeToId[code] });
+            }
+        }
+        await _db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// 写入近 14 条线索（内部将 7 条有效线索转为 9 个商机中的 7 个，另 2 个商机为直接创建），
+    /// 时间全部落在当前自然月内，保证首次启动时绩效页即有真实的线索/商机达成数据。
+    /// </summary>
+    private async Task SeedPipelineAsync(DateTime now, Dictionary<string, int> userIds)
+    {
+        var operatorId = userIds.GetValueOrDefault("operator", 0);
+        var adminId = userIds.GetValueOrDefault("admin", 0);
+        if (operatorId <= 0 || adminId <= 0) return;
+        var customers = await _db.BizCustomers.OrderBy(c => c.Id).ToListAsync();
+        if (customers.Count == 0) return;
+        var ownerIds = new[] { operatorId, adminId };
+        var users = await _db.SysUsers.AsNoTracking().ToDictionaryAsync(u => u.Id, u => u.RealName);
+
+        // 线索索引 0-9 归属业务员（9 条有效 + 1 条无效），10-13 归属管理员（3 条有效 + 1 条无效）。
+        var leadSeeds = new[]
+        {
+            new LeadSeed("华辰科技二期数字化咨询线索", 0, "张伟", "13800138001", LeadSource.REFERRAL, 120_000m, 0, LeadStatus.CONVERTED, "老客户增购，预算已确认", 0),
+            new LeadSeed("恒远供应链仓储优化线索", 1, "李娜", "13800138002", LeadSource.EXHIBITION, 80_000m, 0, LeadStatus.CONVERTED, "展会现场登记，计划升级调度模块", 1),
+            new LeadSeed("星河智能制造质检系统线索", 2, "王强", "13800138003", LeadSource.PHONE, 150_000m, 0, LeadStatus.CONVERTED, "质检数据人工统计效率低，有明确痛点", 2),
+            new LeadSeed("蓝海数字科技数据治理线索", 3, "赵敏", "13800138004", LeadSource.WEBSITE, 90_000m, 0, LeadStatus.CONVERTED, "官网留资，需梳理主数据标准", 3),
+            new LeadSeed("鼎盛建筑工程项目管理线索", 4, "刘洋", "13800138005", LeadSource.REFERRAL, 140_000m, 0, LeadStatus.CONVERTED, "项目成本管控诉求，已转商机跟进", 4),
+            new LeadSeed("青禾医疗患者随访平台线索", 5, "陈静", "13800138006", LeadSource.ADS, 60_000m, 0, LeadStatus.FOLLOWING, "已完成首次需求沟通，等待方案确认", null),
+            new LeadSeed("远航物流运单系统优化线索", 6, "周涛", "13800138007", LeadSource.WEBSITE, 35_000m, 0, LeadStatus.FOLLOWING, "现有运单打印效率低，正在收集需求", null),
+            new LeadSeed("启明新能源能耗监测平台线索", 7, "孙丽", "13800138008", LeadSource.PHONE, 70_000m, 0, LeadStatus.NEW, "电话咨询，待安排首次拜访", null),
+            new LeadSeed("瑞丰食品经销商门户线索", 7, "钱峰", "13912340001", LeadSource.EXHIBITION, 45_000m, 0, LeadStatus.NEW, "行业展会获取，待资格确认", null, "瑞丰食品有限公司"),
+            new LeadSeed("本地生活服务平台合作线索", 7, "吴女士", "13912340002", LeadSource.OTHER, 8_000m, 0, LeadStatus.INVALID, "个人渠道，无企业主体与明确预算", null, "个人渠道"),
+            new LeadSeed("华辰科技集团级协同平台线索", 0, "张伟", "13800138001", LeadSource.REFERRAL, 260_000m, 1, LeadStatus.CONVERTED, "集团多子公司协同需求，重点跟进", 6),
+            new LeadSeed("恒远供应链结算中心线索", 1, "李娜", "13800138002", LeadSource.EXHIBITION, 150_000m, 1, LeadStatus.CONVERTED, "财务共享中心建设规划", 7),
+            new LeadSeed("蓝海数字科技 AI 报表线索", 3, "赵敏", "13800138004", LeadSource.WEBSITE, 110_000m, 1, LeadStatus.FOLLOWING, "希望将现有报表升级为智能分析", null),
+            new LeadSeed("个人兼职合作线索", 5, "王先生", "13912340003", LeadSource.OTHER, 5_000m, 1, LeadStatus.INVALID, "非目标客户，暂不跟进", null, "个人渠道")
+        };
+
+        var leadEntries = new List<(LeadSeed Spec, int Index, BizLead Entity)>();
+        for (var i = 0; i < leadSeeds.Length; i++)
+        {
+            var seed = leadSeeds[i];
+            var customer = customers[Math.Min(seed.CustomerIndex, customers.Count - 1)];
+            var createdAt = CurrentMonthTime(now, i, leadSeeds.Length);
+            var entity = new BizLead
+            {
+                Name = seed.Name,
+                CompanyName = seed.CompanyNameOverride ?? customer.Name,
+                ContactName = seed.ContactName,
+                ContactPhone = seed.ContactPhone,
+                Source = seed.Source,
+                EstimatedAmount = seed.EstimatedAmount,
+                OwnerId = ownerIds[seed.OwnerIndex],
+                Status = seed.Status,
+                Remark = seed.Remark,
+                CreatedAt = createdAt,
+                UpdatedAt = createdAt
+            };
+            leadEntries.Add((seed, i, entity));
+        }
+        var leadDailySeq = new Dictionary<string, int>();
+        foreach (var item in leadEntries.OrderBy(x => x.Entity.CreatedAt).ThenBy(x => x.Index))
+        {
+            var dayKey = item.Entity.CreatedAt.ToString("yyyyMMdd");
+            leadDailySeq[dayKey] = leadDailySeq.GetValueOrDefault(dayKey) + 1;
+            item.Entity.LeadNo = $"LS{dayKey}{leadDailySeq[dayKey]:D3}";
+        }
+        _db.BizLeads.AddRange(leadEntries.Select(x => x.Entity));
+        await _db.SaveChangesAsync();
+
+        var oppSeeds = new[]
+        {
+            new OppSeed("华辰科技二期数字化咨询项目", 0, 0, OpportunityStage.WON, 120_000m, 0, "方案与报价已确认，合同流程已完成"),
+            new OppSeed("恒远供应链仓储优化项目", 1, 1, OpportunityStage.NEGOTIATION, 80_000m, 0, "商务条款沟通中，预计月底前签约"),
+            new OppSeed("星河智能制造质检系统项目", 2, 2, OpportunityStage.PROPOSAL, 150_000m, 0, "已提交方案与报价，等待客户评审"),
+            new OppSeed("蓝海数字科技数据治理项目", 3, 3, OpportunityStage.QUALIFICATION, 90_000m, 0, "已完成需求访谈，待输出范围说明"),
+            new OppSeed("鼎盛建筑工程项目管理平台", 4, 4, OpportunityStage.LOST, 140_000m, 0, "客户本年度预算冻结，项目暂停"),
+            new OppSeed("青禾医疗绩效管理升级项目", null, 5, OpportunityStage.NEGOTIATION, 68_000m, 0, "老客户二次合作，商务谈判中"),
+            new OppSeed("华辰科技集团级协同平台", 10, 0, OpportunityStage.WON, 260_000m, 1, "集团级重点项目，已完成赢单"),
+            new OppSeed("恒远供应链结算中心项目", 11, 1, OpportunityStage.PROPOSAL, 150_000m, 1, "方案报价阶段，等待财务负责人反馈"),
+            new OppSeed("蓝海数字科技 AI 报表项目", null, 3, OpportunityStage.NEGOTIATION, 110_000m, 1, "重点客户增购，谈判中")
+        };
+
+        var oppEntries = new List<(OppSeed Spec, int Index, BizOpportunity Entity)>();
+        for (var j = 0; j < oppSeeds.Length; j++)
+        {
+            var seed = oppSeeds[j];
+            BizLead? lead = seed.LeadSeedIndex.HasValue ? leadEntries[seed.LeadSeedIndex.Value].Entity : null;
+            var customer = customers[Math.Min(seed.CustomerIndex, customers.Count - 1)];
+            // 由线索转化的商机创建时间晚于线索 2-5 小时；直接创建的商机按本月时间轴落在中后段。
+            var createdAt = lead is not null
+                ? Clamp(lead.CreatedAt.AddHours(2 + j % 4).AddMinutes(15 + j * 3), lead.CreatedAt, now)
+                : CurrentMonthTime(now, 14 + j, 24);
+            DateTime updatedAt;
+            DateTime? wonAt = null;
+            if (seed.Stage == OpportunityStage.WON)
+            {
+                wonAt = Clamp(createdAt.AddHours(5 + j % 3), createdAt, now);
+                updatedAt = wonAt.Value;
+            }
+            else if (seed.Stage == OpportunityStage.LOST)
+            {
+                updatedAt = Clamp(createdAt.AddHours(6), createdAt, now);
+            }
+            else
+            {
+                updatedAt = createdAt;
+            }
+            var entity = new BizOpportunity
+            {
+                Title = seed.Title,
+                LeadId = lead?.Id,
+                CustomerId = customer.Id,
+                CompanyName = customer.Name,
+                ContactName = lead?.ContactName ?? customer.ContactName,
+                ContactPhone = lead?.ContactPhone ?? customer.ContactPhone,
+                EstimatedAmount = seed.EstimatedAmount,
+                Stage = seed.Stage,
+                OwnerId = ownerIds[seed.OwnerIndex],
+                ExpectedCloseDate = createdAt.Date.AddDays(20 + j % 12),
+                WonAt = wonAt,
+                OrderId = null,
+                Remark = seed.Remark,
+                CreatedAt = createdAt,
+                UpdatedAt = updatedAt
+            };
+            oppEntries.Add((seed, j, entity));
+        }
+        var oppDailySeq = new Dictionary<string, int>();
+        foreach (var item in oppEntries.OrderBy(x => x.Entity.CreatedAt).ThenBy(x => x.Index))
+        {
+            var dayKey = item.Entity.CreatedAt.ToString("yyyyMMdd");
+            oppDailySeq[dayKey] = oppDailySeq.GetValueOrDefault(dayKey) + 1;
+            item.Entity.OppNo = $"OP{dayKey}{oppDailySeq[dayKey]:D3}";
+        }
+        _db.BizOpportunities.AddRange(oppEntries.Select(x => x.Entity));
+        await _db.SaveChangesAsync();
+
+        // 回写已转化线索的状态与转化时间，保持线索列表“已转商机”记录完整。
+        foreach (var item in leadEntries)
+        {
+            if (item.Spec.ConvertedOppIndex is null) continue;
+            var opp = oppEntries[item.Spec.ConvertedOppIndex.Value].Entity;
+            item.Entity.Status = LeadStatus.CONVERTED;
+            item.Entity.ConvertedAt = opp.CreatedAt;
+            item.Entity.UpdatedAt = opp.CreatedAt;
+        }
+        await _db.SaveChangesAsync();
+    }
+
+    /// <summary>写入当前自然月的两份演示指标：业务员（陈明）与管理岗（系统管理员），用于展示不同达成率与等级。</summary>
+    private async Task SeedTargetsAsync(DateTime now, Dictionary<string, int> userIds)
+    {
+        var adminId = userIds.GetValueOrDefault("admin", 0);
+        var operatorId = userIds.GetValueOrDefault("operator", 0);
+        if (adminId <= 0 || operatorId <= 0) return;
+        var month = now.ToString("yyyy-MM");
+        var targets = new List<PerfMonthlyTarget>
+        {
+            new()
+            {
+                Month = month, UserId = operatorId, LeadTargetCount = 10, OpportunityTargetCount = 6,
+                OrderTargetCount = 10, OrderTargetAmount = 1_100_000m, CommissionRate = 3.00m, BonusBase = 3_000m,
+                Remark = "月初录入：聚焦线索转化与重点客户成交", CreatedBy = adminId, CreatedAt = now, UpdatedAt = now
+            },
+            new()
+            {
+                Month = month, UserId = adminId, LeadTargetCount = 5, OpportunityTargetCount = 3,
+                OrderTargetCount = 4, OrderTargetAmount = 600_000m, CommissionRate = 2.00m, BonusBase = 4_000m,
+                Remark = "管理岗兼顾重点客户与团队目标", CreatedBy = adminId, CreatedAt = now, UpdatedAt = now
+            }
+        };
+        _db.PerfMonthlyTargets.AddRange(targets);
+        await _db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// 生成当前自然月内的时间点：按 (index+1)/(total+1) 的比例分布在月初至当前时刻之间，
+    /// 保证任何日期启动时演示线索与商机都归属于当前考核月份。
+    /// </summary>
+    private static DateTime CurrentMonthTime(DateTime now, int index, int total)
+    {
+        var monthStart = new DateTime(now.Year, now.Month, 1);
+        var elapsed = now - monthStart;
+        if (elapsed <= TimeSpan.Zero) return now;
+        var fraction = (index + 1.0) / (total + 1.0);
+        return monthStart + TimeSpan.FromTicks((long)(elapsed.Ticks * fraction));
     }
 }

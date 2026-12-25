@@ -49,6 +49,9 @@ const menuGroups: MenuGroup[] = [
       { path: '/documents', title: '业务单据管理', icon: 'Document', permission: 'biz:doc:view' },
       { path: '/customers', title: '客户管理', icon: 'OfficeBuilding', permission: 'biz:customer:view' },
       { path: '/orders', title: '订单管理', icon: 'Tickets', permission: 'biz:order:view' },
+      { path: '/leads', title: '线索管理', icon: 'Promotion', permission: 'biz:lead:view' },
+      { path: '/opportunities', title: '商机管理', icon: 'Opportunity', permission: 'biz:opportunity:view' },
+      { path: '/performance', title: '绩效自动核算', icon: 'DataAnalysis', permission: 'perf:view' },
       { path: '/analytics', title: '业务数据分析', icon: 'TrendCharts', permission: 'biz:analytics:view' }
     ]
   },
@@ -251,7 +254,7 @@ onBeforeUnmount(() => {
         <img src="/favicon.svg" alt="logo" class="brand-logo" />
         <div v-if="!collapsed" class="brand-text">
           <div class="brand-title">企业级综合业务服务管理平台</div>
-          <div class="brand-version">Enterprise Platform <span>v1.0.0</span></div>
+          <div class="brand-version">Enterprise Platform <span>v1.1.0</span></div>
         </div>
       </div>
 

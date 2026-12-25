@@ -48,6 +48,24 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '订单管理', group: '业务核心中心', permission: 'biz:order:view' }
       },
       {
+        path: 'leads',
+        name: 'Leads',
+        component: () => import('@/views/Leads.vue'),
+        meta: { title: '线索管理', group: '业务核心中心', permission: 'biz:lead:view' }
+      },
+      {
+        path: 'opportunities',
+        name: 'Opportunities',
+        component: () => import('@/views/Opportunities.vue'),
+        meta: { title: '商机管理', group: '业务核心中心', permission: 'biz:opportunity:view' }
+      },
+      {
+        path: 'performance',
+        name: 'Performance',
+        component: () => import('@/views/Performance.vue'),
+        meta: { title: '绩效自动核算', group: '业务核心中心', permission: 'perf:view' }
+      },
+      {
         path: 'analytics',
         name: 'Analytics',
         component: () => import('@/views/Analytics.vue'),

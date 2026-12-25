@@ -17,19 +17,22 @@ public class DocumentService
     private readonly AppDbContext _db;
     private readonly BusinessNoService _noService;
     private readonly IPermissionService _permissionService;
+    private readonly IDataScopeService _dataScope;
 
-    public DocumentService(AppDbContext db, BusinessNoService noService, IPermissionService permissionService)
+    public DocumentService(AppDbContext db, BusinessNoService noService, IPermissionService permissionService, IDataScopeService dataScope)
     {
         _db = db;
         _noService = noService;
         _permissionService = permissionService;
+        _dataScope = dataScope;
     }
 
-    /// <summary>按单号、业务类型、状态分页查询单据（按创建时间倒序）。</summary>
+    /// <summary>按单号、业务类型、状态分页查询单据（按创建时间倒序），并按当前账号数据范围过滤。</summary>
     public async Task<PageResult<DocumentDto>> GetPagedAsync(DocumentQuery query)
     {
         query.Normalize();
-        var source = BuildFilteredQuery(query);
+        var scope = await _dataScope.GetCurrentAsync();
+        var source = ApplyScope(BuildFilteredQuery(query), scope);
         var total = await source.LongCountAsync();
         var docs = await source.AsNoTracking()
             .Include(d => d.RefOrder)
@@ -47,19 +50,22 @@ public class DocumentService
         };
     }
 
-    /// <summary>读取单据详情，包含完整 JSON 载荷与按时间正序排列的审批流转记录。</summary>
+    /// <summary>读取单据详情，包含完整 JSON 载荷与按时间正序排列的审批流转记录；不在数据范围内时拒绝访问。</summary>
     public async Task<DocumentDto> GetDetailAsync(int id)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var doc = await _db.BizDocuments.AsNoTracking()
             .Include(d => d.RefOrder)
             .Include(d => d.Audits)
             .FirstOrDefaultAsync(d => d.Id == id) ?? throw BizException.NotFound("业务单据不存在");
+        await EnsureDocumentAccessAsync(doc, scope);
         return ToDto(doc, includePayload: true, includeAudits: true);
     }
 
-    /// <summary>新建草稿单据，单号在进程内锁保护下按日递增生成。</summary>
+    /// <summary>新建草稿单据，单号在进程内锁保护下按日递增生成；申请人部门快照取当前操作人所在部门。</summary>
     public async Task<DocumentDto> CreateAsync(SaveDocumentRequest request, OperatorInfo op)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var businessType = request.BusinessType ?? throw new BizException("请选择业务类型");
         var title = NormalizeTitle(request.Title);
         var payload = NormalizePayload(request.PayloadJson);
@@ -76,6 +82,7 @@ public class DocumentService
                 Title = title,
                 ApplicantId = op.Id,
                 ApplicantName = op.Name,
+                ApplicantDeptId = scope.DeptId,
                 RequestService = NormalizeService(request.RequestService, businessType),
                 Amount = request.Amount,
                 RefOrderId = request.RefOrderId,
@@ -95,8 +102,10 @@ public class DocumentService
     /// <summary>修改草稿或已驳回单据；已进入审核/处理流程的单据不可修改。</summary>
     public async Task<DocumentDto> UpdateAsync(int id, SaveDocumentRequest request)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var doc = await _db.BizDocuments.FirstOrDefaultAsync(d => d.Id == id)
                   ?? throw BizException.NotFound("业务单据不存在");
+        await EnsureDocumentAccessAsync(doc, scope);
         if (doc.Status is not (DocumentStatus.DRAFT or DocumentStatus.REJECTED))
         {
             throw new BizException($"当前状态为“{BusinessLabels.DocumentStatus(doc.Status)}”，仅草稿或已驳回单据可编辑");
@@ -122,8 +131,10 @@ public class DocumentService
     /// <summary>删除草稿或已驳回单据及其审批历史，保留流转中的业务数据。</summary>
     public async Task DeleteAsync(int id)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var doc = await _db.BizDocuments.FirstOrDefaultAsync(d => d.Id == id)
                   ?? throw BizException.NotFound("业务单据不存在");
+        await EnsureDocumentAccessAsync(doc, scope);
         if (doc.Status is not (DocumentStatus.DRAFT or DocumentStatus.REJECTED))
         {
             throw new BizException($"当前状态为“{BusinessLabels.DocumentStatus(doc.Status)}”，仅草稿或已驳回单据可删除");
@@ -135,9 +146,11 @@ public class DocumentService
     /// <summary>提交草稿/已驳回单据进入待审核，并在同一事务内写入 SUBMIT 审计记录。</summary>
     public async Task<DocumentDto> SubmitAsync(int id, string? comment, OperatorInfo op)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var auditComment = NormalizeOptionalComment(comment);
         await using var tx = await _db.Database.BeginTransactionAsync();
         var doc = await LockDocumentAsync(id);
+        await EnsureDocumentAccessAsync(doc, scope);
         if (doc.Status is not (DocumentStatus.DRAFT or DocumentStatus.REJECTED))
         {
             throw new BizException($"当前状态为“{BusinessLabels.DocumentStatus(doc.Status)}”，仅草稿或已驳回单据可提交");
@@ -160,6 +173,7 @@ public class DocumentService
     /// </summary>
     public async Task<DocumentDto> AuditAsync(int id, AuditDocumentRequest request, OperatorInfo op)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var comment = NormalizeOptionalComment(request.Comment);
         if (!request.Approve && string.IsNullOrWhiteSpace(comment))
         {
@@ -177,6 +191,7 @@ public class DocumentService
 
         await using var tx = await _db.Database.BeginTransactionAsync();
         var doc = await LockDocumentAsync(id);
+        await EnsureDocumentAccessAsync(doc, scope);
         if (doc.Status != DocumentStatus.PENDING_AUDIT)
         {
             throw new BizException($"当前状态为“{BusinessLabels.DocumentStatus(doc.Status)}”，仅待审核单据可执行审核操作");
@@ -212,9 +227,11 @@ public class DocumentService
     /// <summary>确认办结处理中的单据，状态流转为已完成并写入 COMPLETE 审计记录。</summary>
     public async Task<DocumentDto> CompleteAsync(int id, string? comment, OperatorInfo op)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var auditComment = NormalizeOptionalComment(comment) ?? "确认办结";
         await using var tx = await _db.Database.BeginTransactionAsync();
         var doc = await LockDocumentAsync(id);
+        await EnsureDocumentAccessAsync(doc, scope);
         if (doc.Status != DocumentStatus.PROCESSING)
         {
             throw new BizException($"当前状态为“{BusinessLabels.DocumentStatus(doc.Status)}”，仅处理中单据可确认办结");
@@ -230,10 +247,11 @@ public class DocumentService
         return await GetDetailAsync(id);
     }
 
-    /// <summary>按当前筛选条件导出 UTF-8 BOM 的 CSV 文件内容。</summary>
+    /// <summary>按当前筛选条件与数据范围导出 UTF-8 BOM 的 CSV 文件内容。</summary>
     public async Task<byte[]> ExportCsvAsync(DocumentQuery query)
     {
-        var docs = await BuildFilteredQuery(query).AsNoTracking()
+        var scope = await _dataScope.GetCurrentAsync();
+        var docs = await ApplyScope(BuildFilteredQuery(query), scope).AsNoTracking()
             .Include(d => d.RefOrder)
             .OrderByDescending(d => d.CreatedAt)
             .ThenByDescending(d => d.Id)
@@ -263,6 +281,37 @@ public class DocumentService
         Buffer.BlockCopy(bom, 0, result, 0, bom.Length);
         Buffer.BlockCopy(body, 0, result, bom.Length, body.Length);
         return result;
+    }
+
+    /// <summary>按当前账号数据范围过滤单据查询；SELF 范围额外允许查看本人订单生成的结算单。</summary>
+    private IQueryable<BizDocument> ApplyScope(IQueryable<BizDocument> source, DataScopeContext scope)
+    {
+        if (scope.IsAll) return source;
+        var allowedDeptIds = scope.AllowedDeptIdList();
+        if (scope.IsSelfOnly)
+        {
+            return source.Where(d => d.ApplicantId == scope.UserId
+                                     || (d.RefOrderId != null && _db.BizOrders.Any(o => o.Id == d.RefOrderId.Value && o.OwnerId == scope.UserId)));
+        }
+        return source.Where(d => d.ApplicantId == scope.UserId
+                                 || (d.ApplicantDeptId != null && allowedDeptIds.Contains(d.ApplicantDeptId.Value))
+                                 || (d.RefOrderId != null && _db.BizOrders.Any(o => o.Id == d.RefOrderId.Value
+                                     && (o.OwnerId == scope.UserId || (o.OwnerDeptId != null && allowedDeptIds.Contains(o.OwnerDeptId.Value))))));
+    }
+
+    /// <summary>校验单条单据是否可被当前账号访问；由订单生成的结算单同时按所属订单归属判断。</summary>
+    private async Task EnsureDocumentAccessAsync(BizDocument doc, DataScopeContext scope)
+    {
+        if (scope.CanAccess(doc.ApplicantId, doc.ApplicantDeptId)) return;
+        if (doc.RefOrderId.HasValue)
+        {
+            var owner = await _db.BizOrders.AsNoTracking()
+                .Where(o => o.Id == doc.RefOrderId.Value)
+                .Select(o => new { o.OwnerId, o.OwnerDeptId })
+                .FirstOrDefaultAsync();
+            if (owner is not null && scope.CanAccess(owner.OwnerId, owner.OwnerDeptId)) return;
+        }
+        throw new BizException("无权访问该业务单据（不在当前账号的数据范围内）", 403);
     }
 
     /// <summary>构造带筛选条件的单据查询，供分页与导出复用。</summary>

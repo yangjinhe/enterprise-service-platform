@@ -25,20 +25,20 @@
 
 | 业务域 | 已实现能力 |
 | --- | --- |
-| 认证与权限（RBAC） | 登录签发 12 小时 JWT；`[RequirePermission]` 权限码鉴权；菜单/按钮权限树；角色权限配置后**立即清除权限缓存并生效**；账号/角色禁用后已签发 Token 立即失效 |
+| 认证与权限（RBAC） | 登录签发 12 小时 JWT；`[RequirePermission]` 权限码鉴权；菜单/按钮权限树 + **按人配置菜单权限**（角色继承 + 个人 ALLOW/DENY 覆盖）；**数据分级**（全部/本部门及下级/本部门/仅本人，按角色与所在部门自动推导）；权限变更后**立即清除权限缓存并生效**；账号/角色禁用后已签发 Token 立即失效 |
 | 首页工作台 | 今日业务量（环比 + 7 日趋势）、API 总请求与成功率、近 24 小时活跃用户与历史峰值、平均响应与 P95；近 14 天业务量/API 调用双轴图；服务节点状态面板；最新业务流水筛选、分页、详情抽屉、审核、CSV 导出 |
 | 业务单据管理 | 草稿 → 待审核 → 处理中 → 已完成 / 已驳回状态机；事务内 `SELECT ... FOR UPDATE` 锁行 + 审计留痕；`TR + yyyyMMdd + 3 位流水号` 并发安全生成；修改/删除仅限草稿或已驳回；UTF-8 BOM CSV 导出 |
 | 客户管理 | 客户 CRUD、自动编号 `CUS-xxx`、等级/状态筛选、授信额度与占用进度、历史订单数与累计金额；存在进行中订单不可停用；授信不可低于已占用额度；有订单的客户不可删除 |
 | 订单管理 | 订单 CRUD、`SO + yyyyMMdd + 3 位流水号`；创建/编辑时校验可用授信额度（授信 − 待处理/处理中订单占用）；状态流转；**完成订单时同事务自动生成待审核结算单**；支持对已完成订单手动发起结算并防重复 |
 | 线索管理 | 线索 CRUD、来源/状态/归属销售筛选、`LS + yyyyMMdd + 3 位流水号`；新建/跟进中可编辑、标记无效或**一键转商机**（事务 + 行锁防重复转化）；无效线索不计入绩效 |
 | 商机管理 | 直接创建或由线索转化商机，`OP + yyyyMMdd + 3 位流水号`；阶段状态机（需求确认 → 方案报价 → 商务谈判 → 赢单/输单，输单可重新激活）；**转订单自动预填订单信息**，保存订单时商机自动赢单并回写订单号 |
-| 绩效自动核算 | 月初按员工录入月度指标（有效线索、新增商机、成交订单数、成交金额、提成比例、奖金基数）；线索/商机/订单变化后实时重算四项达成率、综合达成率、等级（S/A/B/C/D）、绩效奖金与销售提成；明细抽屉逐项展示加权得分与当月贡献的线索/商机/已完成订单；普通员工仅可查看本人 |
+| 绩效自动核算 | 月初按员工录入月度指标（有效线索、新增商机、成交订单数、成交金额、提成比例、奖金基数）；线索/商机/订单变化后实时重算四项达成率、综合达成率、等级（S/A/B/C/D）、绩效奖金与销售提成；明细抽屉逐项展示加权得分与当月贡献的线索/商机/已完成订单；绩效汇总与明细按数据范围自动限定为本人/本团队/本中心/全部 |
 | 业务数据分析 | 近 7 / 14 / 30 天真实聚合：业务类型分布环形图、订单金额与单据量双轴趋势、Top 5 客户成交额、审核通过率与平均处理耗时 |
 | API 接口监控 | 中间件自动采集 `/api/**` 真实耗时、状态码、用户、IP、TraceId，通过内存 Channel 异步入库；监控查询接口与健康检查自动排除，避免日志自增；总量/成功率/错误率/均值/P95、慢接口 Top 10、状态码分布、明细多条件筛选 |
 | 服务节点状态 | `.NET` 进程真实 CPU / 工作集内存 / GC 堆 / 线程数；MySQL `Threads_connected` 真实探活与延迟；`IMemoryCache` 权限缓存真实命中率；支持立即巡检与 30 秒自动刷新 |
 | 数据同步任务 | 3 个真实处理器：补建缺失结算单、核验客户订单与授信、清理 30 天前 API 日志；同一任务防并发重入，结果持久化到 `ops_sync_tasks` |
 | 任务调度中心 | `BackgroundService` 每 10 秒轮询到期任务；内置节点健康巡检、单据超时巡检、API 日志清理 3 个处理器；支持新建/编辑、启停、立即触发（MANUAL）、AUTO/MANUAL 执行日志分页查看 |
-| 系统管理 | 树形部门 CRUD（防环、同名、子部门/用户占用保护）；用户 CRUD、角色分配、启停、重置密码（默认 `123456`）、自我保护；角色 CRUD 与权限树；全局写操作审计（密码自动脱敏）与多条件查询 |
+| 系统管理 | 树形部门 CRUD（组织类型、物化路径、防环、同名、子部门/用户占用保护）；用户 CRUD、角色分配、个人菜单权限配置、启停、重置密码（默认 `123456`）、自我保护；角色 CRUD、数据范围与权限树；全局写操作审计（密码自动脱敏）与多条件查询 |
 
 ## 界面预览
 
@@ -82,7 +82,7 @@ enterprise-service-platform/
 │   ├── Data/
 │   │   ├── AppDbContext.cs          # 小写蛇形表/列名、枚举字符串存储、索引与约束
 │   │   └── DbSeeder.cs              # 幂等种子数据（首次启动自动灌入）
-│   ├── Domain/{Entities,Enums}/     # 18 张业务表实体与状态枚举
+│   ├── Domain/{Entities,Enums}/     # 19 张业务表实体与状态枚举
 │   ├── DTOs/                        # 统一响应、分页与各域请求/响应模型
 │   ├── Middleware/
 │   │   ├── GlobalExceptionMiddleware.cs   # 业务异常统一转为 { code, message, data }
@@ -98,7 +98,7 @@ enterprise-service-platform/
 │   │   ├── DashboardService.cs / AnalyticsService.cs
 │   │   ├── Sync/                          # 数据同步任务处理器与执行服务
 │   │   └── Jobs/                          # Job Handler、执行器与后台调度器
-│   ├── Migrations/                  # EF Core 迁移（InitialCreate + AddCrmPipelineAndPerformance）
+│   ├── Migrations/                  # EF Core 迁移（InitialCreate + AddCrmPipelineAndPerformance + AddOrgDataScopePermissions）
 │   ├── Program.cs / appsettings.json
 │   └── wwwroot/                     # 构建时复制的前端产物（git 忽略）
 ├── frontend/
@@ -189,13 +189,18 @@ chmod 600 .env
 
 ## 内置测试账号与权限
 
-| 账号 | 初始密码 | 角色 | 说明 |
-| --- | --- | --- | --- |
-| `admin` | `Admin@123` | 超级管理员 `ADMIN` | 固定拥有全部 **44** 个菜单/按钮权限，可访问全部页面与系统管理，可录入/调整全员绩效指标并查看全员绩效；角色不可停用/删除，权限集合不可修改 |
-| `auditor` | `Audit@123` | 业务审核员 `AUDITOR` | 可查看看板、单据、客户、订单、线索、商机、分析及运维监控；可**审核/驳回/办结**与导出单据；可查看**本人**绩效；不可维护线索/商机/指标，无运维执行与系统管理权限 |
-| `operator` | `Oper@123` | 业务专员 `OPERATOR` | 可维护客户、订单、**线索、商机**与业务单据（新增/编辑/删除/提交/导出、订单状态与发起结算、线索转商机、商机阶段推进与转订单）；可查看**本人**绩效；**无审核、办结、绩效指标管理、运维监控与系统管理权限** |
+| 账号 | 初始密码 | 角色 | 数据范围 | 说明 |
+| --- | --- | --- | --- | --- |
+| `admin` | `Admin@123` | 超级管理员 `ADMIN` | 全部数据 | 固定拥有全部 **44** 个菜单/按钮权限，技术兜底账号；角色不可停用/删除，权限集合不可修改 |
+| `boss` | `Boss@123` | 老板 `BOSS` | 全部数据 | 位于总公司，查看全部业务与经营数据，可配置角色、组织与人员菜单权限 |
+| `director_basic` / `director_innov` | `Director@123` | 总监 `DIRECTOR` | 本部门及下级 | 分别位于基础业务中心/创新业务中心，可管理本中心及下属销售组的客户、线索、商机、订单、单据与绩效 |
+| `supervisor_basic` / `supervisor_innov` | `Super@123` | 销售主管 `SALES_SUPERVISOR` | 本部门及下级 | 分别位于基础销售组/创新销售组，可管理本销售组成员的数据与绩效指标 |
+| `sales_basic` / `sales_basic2` | `Sales@123` | 销售人员 `SALES` | 仅本人 | 位于基础销售组，只能查看与维护本人名下的客户、线索、商机、订单、单据与本人绩效 |
+| `sales_innov` / `sales_innov2` | `Sales@123` | 销售人员 `SALES` | 仅本人 | 位于创新销售组，与基础业务中心数据完全隔离 |
+| `auditor` | `Audit@123` | 业务审核员 `AUDITOR` | 全部数据 | 可查看看板、单据、客户、订单、线索、商机、分析及运维监控；可**审核/驳回/办结**与导出单据；不可维护线索/商机/指标，无运维执行与系统管理权限 |
+| `operator` | `Oper@123` | 业务专员 `OPERATOR` | 仅本人 | 可维护客户、订单、线索、商机与业务单据；可查看本人绩效；无审核、办结、绩效指标管理、运维监控与系统管理权限 |
 
-> 登录页提供“快捷填充测试账号”按钮，可直接切换角色体验侧边栏菜单与页面按钮的差异。首次部署后请尽快修改管理员密码。
+> 登录页提供“快捷填充测试账号”按钮；首次部署后请尽快修改管理员密码与演示账号密码。
 
 ## 核心业务规则
 
@@ -261,7 +266,7 @@ DRAFT（草稿） ──提交──▶ PENDING_AUDIT（待审核）
 
 - 当月赢单商机数量与预估金额在明细中作为经营参考展示，不计入四项考核权重。
 - 每个员工的核算明细可展开查看四项指标的“目标 / 实际 / 达成率 / 权重 / 加权得分”、薪酬计算过程，以及当月贡献的有效线索、商机与已完成订单一览。
-- **数据权限**：仅拥有 `perf:view` 的普通员工（业务员、审核员）只能查看本人绩效；具备 `perf:target:manage` 或 `perf:view:all` 的管理员可查看全员、录入/调整指标。
+- **数据权限**：绩效汇总与明细按统一数据范围过滤——老板/管理员看全部，总监看本业务中心及下属销售组，销售主管看本销售组，销售人员仅本人；录入/调整指标同样校验目标员工在当前数据范围内。
 - 种子数据包含业务员（陈明）与管理岗（系统管理员）两份当前月指标，以及 14 条线索、9 个商机（含 7 个由线索转化），可直接在绩效页看到 A / B 两种等级与实时计算结果。
 
 ### 4. API 监控与节点巡检
@@ -288,23 +293,27 @@ DRAFT（草稿） ──提交──▶ PENDING_AUDIT（待审核）
 - 登录校验 BCrypt 密码、账号与角色启用状态，签发包含 `UserId / Username / RealName / RoleCode` 的 JWT（默认 12 小时）。
 - `JwtBearerEvents.OnTokenValidated` 每次请求校验账号与角色仍处于启用状态；禁用账号/角色后旧 Token 立即返回 401。
 - 角色权限按 `roleId` 缓存在 `IMemoryCache`（5 分钟）；角色修改、权限保存、删除时主动失效，权限变更对已登录用户**立即生效**。
+- **按人配置菜单**：有效权限 = 角色权限 ∪ 个人 ALLOW − 个人 DENY（DENY 优先）。用户管理页的“菜单权限”对话框可基于角色权限树逐人追加或移除菜单/按钮；保存后立即清除个人覆盖缓存，同一 Token 的后续请求即时生效。非全部数据范围账号只能配置自身拥有的权限点，避免借配置越权。
+- **数据分级**：角色配置 `DataScope`（`ALL` / `DEPT_AND_CHILDREN` / `DEPT` / `SELF`），结合实际部门（物化路径/子树）计算可见数据范围。老板/管理员看全部；总监看所在业务中心及下属销售组；销售主管看所在销售组；销售人员仅本人。线索、商机、订单、单据、客户均保存归属部门快照（`owner_dept_id` / `applicant_dept_id`），由订单自动生成的结算单继承订单归属部门。
+- **全链路数据范围校验**：所有列表、详情、修改、删除、状态流转、审核/办结、CSV 导出、下拉选项（客户/商机/员工）、绩效汇总与明细、看板与业务分析均应用数据范围；创建/变更负责人时校验目标用户必须在操作人范围内，防止把数据挂到范围外或通过 ID 访问他人数据。
+- **系统防越权**：仅全部数据范围账号（老板/超级管理员）可维护组织架构、角色与权限；非全局范围账号不能分配 `ADMIN` 或 `DataScope=ALL` 的角色，不能管理范围外用户；超级管理员角色固定为全部数据范围与全部权限。
 - `OperationAuditFilter` 自动记录所有 `POST / PUT / PATCH / DELETE` 写操作（含业务失败与异常），请求摘要中的 `password / secret / token` 字段自动替换为 `***`；操作日志查询支持操作人、模块、结果与时间范围筛选。
 - 系统保护规则：不能禁用/删除当前登录账号；不能修改自己的角色；至少保留一个启用的超级管理员；超级管理员角色固定启用且权限不可修改。
 
 ## 数据库模型
 
-首次启动自动创建 18 张业务表（另含 EF `__EFMigrationsHistory`）：
+首次启动自动创建 19 张业务表（另含 EF `__EFMigrationsHistory`）：
 
-- 权限与审计：`sys_departments`、`sys_users`、`sys_roles`、`sys_permissions`、`sys_role_permissions`、`sys_operation_logs`
-- 业务核心：`biz_customers`、`biz_orders`、`biz_documents`、`biz_document_audits`
-- 线索商机与绩效：`biz_leads`、`biz_opportunities`、`perf_monthly_targets`（`biz_orders.opportunity_id` 外键关联商机）
+- 权限与审计：`sys_departments`（含 `type` 组织类型、`path` 物化路径、`leader_user_id`）、`sys_users`、`sys_roles`（含 `data_scope`）、`sys_permissions`、`sys_role_permissions`、`sys_user_permissions`（个人菜单权限覆盖）、`sys_operation_logs`
+- 业务核心：`biz_customers`（含归属 `owner_id / owner_dept_id`）、`biz_orders`、`biz_documents`、`biz_document_audits`
+- 线索商机与绩效：`biz_leads`、`biz_opportunities`、`perf_monthly_targets`（`biz_orders.opportunity_id` 外键关联商机；业务表均含归属部门快照）
 - 运维调度：`ops_api_logs`、`ops_service_nodes`、`ops_sync_tasks`、`ops_scheduled_jobs`、`ops_job_logs`
 
-迁移包含 `InitialCreate` 与 `AddCrmPipelineAndPerformance`；已有旧库升级启动时会自动应用新迁移并幂等补齐新权限、角色授权、线索/商机与当月指标种子数据。
+迁移包含 `InitialCreate`、`AddCrmPipelineAndPerformance`、`AddOrgDataScopePermissions`；已有旧库升级启动时会自动应用新迁移并幂等补齐组织节点、岗位角色、账号、权限与存量数据的归属部门回填。
 
 表名与列名统一 `snake_case`，字符集 `utf8mb4`，枚举以字符串存储。种子数据（仅空库首次写入）：
 
-- 3 个部门、3 个角色、**44 个权限点**、3 个账号
+- 5 个组织节点（总公司 → 基础业务中心/创新业务中心 → 基础销售组/创新销售组）、7 个角色、**44 个权限点**、12 个账号
 - 8 家客户、20 笔订单（12 已完成 / 3 处理中 / 3 待处理 / 2 已取消）
 - 35 张业务单据（其中 11 张为订单结算单，覆盖全部 5 种状态）及对应审批历史
 - 14 条线索（有效 12 条、无效 2 条，其中 7 条已转商机）、9 个商机（覆盖全部 5 个阶段，7 个由线索转化、2 个直接创建）
@@ -325,10 +334,10 @@ DRAFT（草稿） ──提交──▶ PENDING_AUDIT（待审核）
 | 客户与订单 | `GET/POST /api/customers`、`GET /api/customers/options`、`PUT/DELETE /api/customers/{id}`、`GET/POST /api/orders`、`GET/PUT /api/orders/{id}`、`POST /api/orders/{id}/status`、`POST /api/orders/{id}/create-settlement` |
 | 线索与商机 | `GET/POST /api/leads`、`GET/PUT /api/leads/{id}`、`POST /api/leads/{id}/convert`、`GET/POST /api/opportunities`、`GET/PUT /api/opportunities/{id}`、`GET /api/opportunities/options`、`POST /api/opportunities/{id}/stage` |
 | 绩效自动核算 | `GET /api/performance/summary?month=YYYY-MM`、`GET /api/performance/detail?month=&userId=`、`POST /api/performance/targets`、`PUT /api/performance/targets/{id}` |
-| 通用选项 | `GET /api/common/users`（启用员工下拉，任意已登录用户可读） |
+| 通用选项 | `GET /api/common/users`（按数据范围返回启用员工下拉） |
 | 数据分析 | `GET /api/analytics/summary?days=14` |
 | 运维与调度 | `GET /api/ops/api-logs`、`GET /api/ops/api-metrics`、`GET /api/ops/nodes`、`POST /api/ops/nodes/check`、`GET /api/ops/sync-tasks`、`POST /api/ops/sync-tasks/{id}/run`、`GET/POST /api/ops/jobs`、`PUT /api/ops/jobs/{id}`、`POST /api/ops/jobs/{id}/toggle`、`POST /api/ops/jobs/{id}/trigger`、`GET /api/ops/jobs/{id}/logs` |
-| 系统管理 | `GET/POST/PUT/DELETE /api/sys/departments`、`GET/POST/PUT/DELETE /api/sys/users`、`POST /api/sys/users/{id}/reset-password`、`GET/POST/PUT/DELETE /api/sys/roles`、`GET /api/sys/roles/permissions/tree`、`PUT /api/sys/roles/{id}/permissions`、`GET /api/sys/operation-logs` |
+| 系统管理 | `GET/POST/PUT/DELETE /api/sys/departments`、`GET/POST/PUT/DELETE /api/sys/users`、`POST /api/sys/users/{id}/reset-password`、`GET /api/sys/users/permission-tree`、`GET/PUT /api/sys/users/{id}/permissions`、`GET/POST/PUT/DELETE /api/sys/roles`、`GET /api/sys/roles/permissions/tree`、`PUT /api/sys/roles/{id}/permissions`、`GET /api/sys/operation-logs` |
 | 健康检查 | `GET /api/health`（匿名，返回服务与数据库版本、服务器时间） |
 
 开发环境可通过 Swagger UI 交互调试：`http://localhost:5000/swagger`（先调用 `/api/auth/login` 获取 Token，再点击 Authorize 填入）。
@@ -375,7 +384,8 @@ DRAFT（草稿） ──提交──▶ PENDING_AUDIT（待审核）
 
 ## 版本记录
 
-- **v1.1.0**（当前）：新增线索管理、商机管理、线索转商机、商机转订单、月度绩效指标录入与绩效自动核算（综合达成率/等级/奖金/提成/明细追溯），数据库迁移 `AddCrmPipelineAndPerformance`，权限点扩充至 44 个。
+- **权限重构（当前工作区）**：新增组织类型与物化路径、岗位角色（老板/总监/销售主管/销售人员）与数据范围（全部/本部门及下级/仅本人）、个人菜单权限覆盖、业务归属部门快照与全链路数据范围校验（含详情/写操作/导出/绩效/看板/分析），迁移 `AddOrgDataScopePermissions`。
+- **v1.1.0**：新增线索管理、商机管理、线索转商机、商机转订单、月度绩效指标录入与绩效自动核算（综合达成率/等级/奖金/提成/明细追溯），数据库迁移 `AddCrmPipelineAndPerformance`，权限点扩充至 44 个。
 - **v1.0.0**：业务单据审批、客户订单、数据分析、API 监控、服务节点巡检、数据同步、任务调度与 RBAC 系统管理首个可运行版本。
 
 ## License

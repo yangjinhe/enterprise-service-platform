@@ -13,6 +13,9 @@ public class BizCustomer
     public string? ContactPhone { get; set; }
     public decimal CreditLimit { get; set; }
     public int Status { get; set; } = 1;
+    /// <summary>客户归属销售与归属部门快照，用于数据范围过滤。</summary>
+    public int? OwnerId { get; set; }
+    public int? OwnerDeptId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 
     public List<BizOrder> Orders { get; set; } = new();
@@ -28,6 +31,8 @@ public class BizOrder
     public decimal Amount { get; set; }
     public OrderStatus Status { get; set; } = OrderStatus.PENDING;
     public int OwnerId { get; set; }
+    /// <summary>订单归属部门快照，用于数据范围过滤（负责人调岗后历史数据仍归原部门）。</summary>
+    public int? OwnerDeptId { get; set; }
     public DateTime? DeliveryDate { get; set; }
     public string? Remark { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.Now;
@@ -48,6 +53,8 @@ public class BizDocument
     public string Title { get; set; } = string.Empty;
     public int ApplicantId { get; set; }
     public string ApplicantName { get; set; } = string.Empty;
+    /// <summary>单据归属部门快照；由订单自动生成的结算单继承订单归属部门。</summary>
+    public int? ApplicantDeptId { get; set; }
     public string RequestService { get; set; } = string.Empty;
     public decimal? Amount { get; set; }
     public int? RefOrderId { get; set; }

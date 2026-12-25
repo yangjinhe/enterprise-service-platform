@@ -10,11 +10,31 @@ import {
   updateRolePermissionsApi
 } from '@/api/system'
 import { useUserStore } from '@/stores/user'
-import type { PermissionNode, RoleItem } from '@/types'
+import type { DataScope, PermissionNode, RoleItem } from '@/types'
 import { formatDateTime } from '@/utils/format'
 
-// 角色权限配置：角色 CRUD 与权限树分配；保存后后端立即清除权限缓存，无需用户重新登录即可生效。
+// 角色权限配置：角色 CRUD、权限树分配与数据范围配置；保存后后端立即清除权限缓存，无需用户重新登录即可生效。
 const userStore = useUserStore()
+
+const dataScopeOptions: Array<{ value: DataScope; label: string; desc: string }> = [
+  { value: 'ALL', label: '全部数据', desc: '老板/管理员：可查看全部部门数据' },
+  { value: 'DEPT_AND_CHILDREN', label: '本部门及下级', desc: '总监/销售主管：按所在部门向下覆盖全部子部门' },
+  { value: 'DEPT', label: '本部门', desc: '仅所在部门的数据' },
+  { value: 'SELF', label: '仅本人', desc: '销售人员：只能查看和维护本人负责的数据' }
+]
+
+/** 数据范围中文名称。 */
+function dataScopeLabel(scope: DataScope | undefined): string {
+  return dataScopeOptions.find((item) => item.value === scope)?.label ?? '仅本人'
+}
+
+/** 数据范围标签颜色。 */
+function dataScopeTagType(scope: DataScope | undefined): 'danger' | 'warning' | 'success' | 'info' {
+  if (scope === 'ALL') return 'danger'
+  if (scope === 'DEPT_AND_CHILDREN') return 'warning'
+  if (scope === 'DEPT') return 'success'
+  return 'info'
+}
 
 const roles = ref<RoleItem[]>([])
 const permissionTree = ref<PermissionNode[]>([])
@@ -82,11 +102,13 @@ const roleForm = reactive<{
   code: string
   name: string
   description: string
+  dataScope: DataScope
   status: number
 }>({
   code: '',
   name: '',
   description: '',
+  dataScope: 'SELF',
   status: 1
 })
 
@@ -111,6 +133,7 @@ async function openRoleCreate() {
   roleForm.code = ''
   roleForm.name = ''
   roleForm.description = ''
+  roleForm.dataScope = 'SELF'
   roleForm.status = 1
   roleDialogVisible.value = true
   await nextTick()
@@ -130,6 +153,7 @@ async function openRoleEdit(row: RoleItem) {
   roleForm.code = row.code
   roleForm.name = row.name
   roleForm.description = row.description ?? ''
+  roleForm.dataScope = row.dataScope ?? 'SELF'
   roleForm.status = row.status
   roleDialogVisible.value = true
   await nextTick()
@@ -147,6 +171,7 @@ async function submitRoleForm() {
       code: roleDialogMode.value === 'create' ? roleForm.code.trim().toUpperCase() : undefined,
       name: roleForm.name.trim(),
       description: roleForm.description.trim() || null,
+      dataScope: isEditingAdminRole.value ? 'ALL' as DataScope : roleForm.dataScope,
       status: isEditingAdminRole.value ? 1 : roleForm.status
     }
     if (roleDialogMode.value === 'create') {
@@ -248,7 +273,7 @@ onMounted(() => {
     <div class="page-head">
       <div>
         <h2>角色权限配置</h2>
-        <p>角色以权限码关联菜单与按钮权限点；保存权限配置后立即清除权限缓存，对应用户无需重新登录即可生效。</p>
+        <p>角色以权限码关联菜单与按钮权限点，并配置数据范围（老板全部、总监/主管本部门及下级、销售仅本人）；保存后立即清除缓存，对应用户无需重新登录即可生效。</p>
       </div>
       <div class="page-actions">
         <el-button :loading="loading" @click="loadAll"><el-icon><Refresh /></el-icon>刷新</el-button>
@@ -278,8 +303,13 @@ onMounted(() => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="角色描述" min-width="260" show-overflow-tooltip>
+        <el-table-column label="角色描述" min-width="220" show-overflow-tooltip>
           <template #default="{ row }">{{ row.description || '暂无描述' }}</template>
+        </el-table-column>
+        <el-table-column label="数据范围" width="136" align="center">
+          <template #default="{ row }">
+            <el-tag :type="dataScopeTagType(row.dataScope)" size="small" effect="light">{{ dataScopeLabel(row.dataScope) }}</el-tag>
+          </template>
         </el-table-column>
         <el-table-column label="用户数" width="90" align="center">
           <template #default="{ row }"><span class="count-num">{{ row.userCount }}</span></template>
@@ -343,6 +373,19 @@ onMounted(() => {
         </div>
         <el-form-item label="角色描述（选填）">
           <el-input v-model="roleForm.description" type="textarea" :rows="3" maxlength="200" show-word-limit placeholder="说明该角色的职责与权限边界" />
+        </el-form-item>
+        <el-form-item label="数据范围">
+          <el-select v-model="roleForm.dataScope" :disabled="isEditingAdminRole" placeholder="请选择数据范围" style="width: 100%">
+            <el-option v-for="item in dataScopeOptions" :key="item.value" :label="`${item.label}（${item.value}）`" :value="item.value">
+              <div class="scope-option">
+                <span>{{ item.label }}</span>
+                <span class="scope-desc">{{ item.desc }}</span>
+              </div>
+            </el-option>
+          </el-select>
+          <div class="form-hint">
+            实际可见范围 = 数据范围 × 用户所在部门：总监/销售主管挂在对应业务中心或销售组上，即可自动覆盖下级团队；超级管理员固定为全部数据。
+          </div>
         </el-form-item>
         <el-form-item label="角色状态">
           <el-radio-group v-model="roleForm.status" :disabled="isEditingAdminRole">
@@ -411,6 +454,18 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.scope-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0;
+}
+
+.scope-desc {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
 .role-cell {
   display: flex;
   align-items: center;

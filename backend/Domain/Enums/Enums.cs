@@ -53,6 +53,31 @@ public enum PermissionType
     BUTTON
 }
 
+/// <summary>个人权限覆盖效果：在角色权限基础上追加或移除。</summary>
+public enum PermissionEffect
+{
+    ALLOW,
+    DENY
+}
+
+/// <summary>组织节点类型：总公司、业务中心、销售团队与普通部门。</summary>
+public enum DepartmentType
+{
+    COMPANY,
+    BUSINESS_CENTER,
+    SALES_TEAM,
+    DEPARTMENT
+}
+
+/// <summary>数据范围：全部、本部门及下级、本部门、仅本人；部门范围的实际边界由用户所在部门决定。</summary>
+public enum DataScope
+{
+    ALL,
+    DEPT_AND_CHILDREN,
+    DEPT,
+    SELF
+}
+
 /// <summary>服务节点类型，与后端实际巡检的目标一一对应。</summary>
 public enum NodeType
 {

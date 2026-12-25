@@ -16,6 +16,7 @@ public class AppDbContext : DbContext
     public DbSet<SysRole> SysRoles => Set<SysRole>();
     public DbSet<SysPermission> SysPermissions => Set<SysPermission>();
     public DbSet<SysRolePermission> SysRolePermissions => Set<SysRolePermission>();
+    public DbSet<SysUserPermission> SysUserPermissions => Set<SysUserPermission>();
     public DbSet<SysOperationLog> SysOperationLogs => Set<SysOperationLog>();
 
     public DbSet<BizCustomer> BizCustomers => Set<BizCustomer>();
@@ -42,7 +43,10 @@ public class AppDbContext : DbContext
             e.ToTable("sys_departments");
             e.Property(x => x.Name).HasMaxLength(100).IsRequired();
             e.Property(x => x.Leader).HasMaxLength(50);
+            e.Property(x => x.Type).HasConversion<string>().HasMaxLength(30);
+            e.Property(x => x.Path).HasMaxLength(200).IsRequired();
             e.HasIndex(x => x.ParentId);
+            e.HasIndex(x => x.Path);
         });
 
         modelBuilder.Entity<SysUser>(e =>
@@ -64,6 +68,7 @@ public class AppDbContext : DbContext
             e.Property(x => x.Code).HasMaxLength(50).IsRequired();
             e.Property(x => x.Name).HasMaxLength(50).IsRequired();
             e.Property(x => x.Description).HasMaxLength(200);
+            e.Property(x => x.DataScope).HasConversion<string>().HasMaxLength(30);
             e.HasIndex(x => x.Code).IsUnique();
         });
 
@@ -83,6 +88,16 @@ public class AppDbContext : DbContext
             e.HasKey(x => new { x.RoleId, x.PermissionId });
             e.HasOne(x => x.Role).WithMany(r => r.RolePermissions).HasForeignKey(x => x.RoleId).OnDelete(DeleteBehavior.Cascade);
             e.HasOne(x => x.Permission).WithMany().HasForeignKey(x => x.PermissionId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SysUserPermission>(e =>
+        {
+            e.ToTable("sys_user_permissions");
+            e.HasKey(x => new { x.UserId, x.PermissionId });
+            e.Property(x => x.Effect).HasConversion<string>().HasMaxLength(10);
+            e.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Permission).WithMany().HasForeignKey(x => x.PermissionId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => x.PermissionId);
         });
 
         modelBuilder.Entity<SysOperationLog>(e =>
@@ -111,6 +126,8 @@ public class AppDbContext : DbContext
             e.Property(x => x.ContactPhone).HasMaxLength(30);
             e.Property(x => x.CreditLimit).HasColumnType("decimal(18,2)");
             e.HasIndex(x => x.CustomerCode).IsUnique();
+            e.HasIndex(x => x.OwnerDeptId);
+            e.HasIndex(x => x.OwnerId);
         });
 
         modelBuilder.Entity<BizOrder>(e =>
@@ -124,6 +141,7 @@ public class AppDbContext : DbContext
             e.HasIndex(x => x.OrderNo).IsUnique();
             e.HasIndex(x => x.CustomerId);
             e.HasIndex(x => x.OpportunityId);
+            e.HasIndex(x => x.OwnerDeptId);
             e.HasOne(x => x.Customer).WithMany(c => c.Orders).HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne(x => x.Opportunity).WithMany().HasForeignKey(x => x.OpportunityId).OnDelete(DeleteBehavior.SetNull);
         });
@@ -142,6 +160,7 @@ public class AppDbContext : DbContext
             e.HasIndex(x => x.DocNo).IsUnique();
             e.HasIndex(x => x.CreatedAt);
             e.HasIndex(x => new { x.RefOrderId, x.BusinessType });
+            e.HasIndex(x => x.ApplicantDeptId);
             e.HasOne(x => x.RefOrder).WithMany().HasForeignKey(x => x.RefOrderId).OnDelete(DeleteBehavior.SetNull);
         });
 
@@ -172,6 +191,7 @@ public class AppDbContext : DbContext
             e.Property(x => x.Remark).HasMaxLength(500);
             e.HasIndex(x => x.LeadNo).IsUnique();
             e.HasIndex(x => x.OwnerId);
+            e.HasIndex(x => x.OwnerDeptId);
             e.HasIndex(x => x.CreatedAt);
         });
 
@@ -188,6 +208,7 @@ public class AppDbContext : DbContext
             e.Property(x => x.Remark).HasMaxLength(500);
             e.HasIndex(x => x.OppNo).IsUnique();
             e.HasIndex(x => x.OwnerId);
+            e.HasIndex(x => x.OwnerDeptId);
             e.HasIndex(x => x.OrderId);
             e.HasIndex(x => x.CreatedAt);
             e.HasOne(x => x.Lead).WithOne(l => l.Opportunity).HasForeignKey<BizOpportunity>(x => x.LeadId).OnDelete(DeleteBehavior.SetNull);

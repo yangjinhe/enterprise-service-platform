@@ -21,18 +21,20 @@ public class PerformanceService
     private const decimal OrderAmountWeight = 55m;
 
     private readonly AppDbContext _db;
+    private readonly IDataScopeService _dataScope;
 
-    public PerformanceService(AppDbContext db)
+    public PerformanceService(AppDbContext db, IDataScopeService dataScope)
     {
         _db = db;
+        _dataScope = dataScope;
     }
 
-    /// <summary>汇总某月绩效：普通员工仅返回本人，具备全员查看权限时返回全部已录入指标员工与未配置员工列表。</summary>
-    public async Task<PerformanceSummaryDto> GetSummaryAsync(string? month, OperatorInfo current, bool viewAll)
+    /// <summary>汇总某月绩效：按当前账号数据范围返回本人/本团队/本中心/全部已录入指标员工与未配置员工列表。</summary>
+    public async Task<PerformanceSummaryDto> GetSummaryAsync(string? month, OperatorInfo current)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var (monthKey, start, end) = ResolveMonth(month);
-        var targetQuery = _db.PerfMonthlyTargets.AsNoTracking().Where(t => t.Month == monthKey);
-        if (!viewAll) targetQuery = targetQuery.Where(t => t.UserId == current.Id);
+        var targetQuery = ApplyTargetScope(_db.PerfMonthlyTargets.AsNoTracking().Where(t => t.Month == monthKey), scope);
         var targets = await targetQuery.OrderBy(t => t.UserId).ToListAsync();
 
         var targetUserIds = targets.Select(t => t.UserId).ToList();
@@ -45,32 +47,20 @@ public class PerformanceService
             items.Add(BuildItem(target, user, actuals.GetValueOrDefault(target.UserId) ?? new Actuals()));
         }
 
-        // 未录入指标员工：管理员看全部启用员工，普通员工仅在本人未录入时看到自己。
-        var enabledUsers = await _db.SysUsers.AsNoTracking().Include(u => u.Dept)
-            .Where(u => u.Status == 1).OrderBy(u => u.Id).ToListAsync();
+        // 未录入指标员工：仅返回当前数据范围内可见的启用员工。
+        var enabledQuery = ApplyUserScope(_db.SysUsers.AsNoTracking().Include(u => u.Dept).Where(u => u.Status == 1), scope);
+        var enabledUsers = await enabledQuery.OrderBy(u => u.Id).ToListAsync();
         var targetUserIdSet = targetUserIds.ToHashSet();
-        var unconfigured = new List<UnconfiguredUserDto>();
-        if (viewAll)
-        {
-            unconfigured = enabledUsers.Where(u => !targetUserIdSet.Contains(u.Id))
-                .Select(u => new UnconfiguredUserDto { UserId = u.Id, Username = u.Username, RealName = u.RealName, DeptName = u.Dept?.Name })
-                .ToList();
-        }
-        else
-        {
-            var self = enabledUsers.FirstOrDefault(u => u.Id == current.Id);
-            if (self is not null && !targetUserIdSet.Contains(self.Id))
-            {
-                unconfigured.Add(new UnconfiguredUserDto { UserId = self.Id, Username = self.Username, RealName = self.RealName, DeptName = self.Dept?.Name });
-            }
-        }
+        var unconfigured = enabledUsers.Where(u => !targetUserIdSet.Contains(u.Id))
+            .Select(u => new UnconfiguredUserDto { UserId = u.Id, Username = u.Username, RealName = u.RealName, DeptName = u.Dept?.Name })
+            .ToList();
 
         return new PerformanceSummaryDto
         {
             Month = monthKey,
             MonthStart = start.ToString("yyyy-MM-dd"),
             MonthEnd = end.AddDays(-1).ToString("yyyy-MM-dd"),
-            ViewAll = viewAll,
+            ViewAll = !scope.IsSelfOnly,
             Weights = BuildWeights(),
             Items = items,
             UnconfiguredUsers = unconfigured,
@@ -88,15 +78,23 @@ public class PerformanceService
         };
     }
 
-    /// <summary>查看指定员工某月绩效明细与当月贡献的线索/商机/已完成订单；普通员工只能查看本人。</summary>
-    public async Task<PerformanceDetailDto> GetDetailAsync(string? month, int? userId, OperatorInfo current, bool viewAll)
+    /// <summary>查看指定员工某月绩效明细；目标员工必须位于当前账号的数据范围内。</summary>
+    public async Task<PerformanceDetailDto> GetDetailAsync(string? month, int? userId, OperatorInfo current)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var (monthKey, start, end) = ResolveMonth(month);
-        if (!viewAll && userId.HasValue && userId.Value != current.Id)
+        var targetUserId = userId ?? current.Id;
+        if (targetUserId != current.Id)
         {
-            throw new BizException("仅可查看本人绩效明细", 403);
+            var targetUser = await _db.SysUsers.AsNoTracking()
+                .Where(u => u.Id == targetUserId)
+                .Select(u => new { u.Id, u.DeptId })
+                .FirstOrDefaultAsync() ?? throw BizException.NotFound("员工不存在");
+            if (!scope.CanAccessUser(targetUser.Id, targetUser.DeptId))
+            {
+                throw new BizException("仅可查看当前数据范围内员工的绩效明细", 403);
+            }
         }
-        var targetUserId = viewAll ? (userId ?? current.Id) : current.Id;
         var target = await _db.PerfMonthlyTargets.AsNoTracking()
                          .FirstOrDefaultAsync(t => t.Month == monthKey && t.UserId == targetUserId)
                      ?? throw BizException.NotFound("该员工当月尚未录入绩效指标");
@@ -130,14 +128,19 @@ public class PerformanceService
         };
     }
 
-    /// <summary>新增月度绩效指标；同一员工同一月份只允许一份指标。</summary>
+    /// <summary>新增月度绩效指标；同一员工同一月份只允许一份指标，且目标员工须位于当前数据范围内。</summary>
     public async Task<PerformanceItemDto> CreateTargetAsync(SavePerformanceTargetRequest request, OperatorInfo op)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var (monthKey, _, _) = ResolveMonth(request.Month);
         var userId = request.UserId ?? throw new BizException("请选择员工");
         var user = await _db.SysUsers.AsNoTracking().Include(u => u.Dept).FirstOrDefaultAsync(u => u.Id == userId)
                    ?? throw new BizException("所选员工不存在");
         if (user.Status != 1) throw new BizException("已停用员工不可录入绩效指标");
+        if (!scope.CanAccessUser(user.Id, user.DeptId))
+        {
+            throw new BizException("所选员工不在当前账号的数据范围内", 403);
+        }
         ValidateTargetValues(request);
         if (await _db.PerfMonthlyTargets.AnyAsync(t => t.Month == monthKey && t.UserId == userId))
         {
@@ -168,6 +171,7 @@ public class PerformanceService
     /// <summary>调整已录入的绩效指标；考核月份与员工不可变更，避免历史归属被改写。</summary>
     public async Task<PerformanceItemDto> UpdateTargetAsync(int id, SavePerformanceTargetRequest request, OperatorInfo op)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var target = await _db.PerfMonthlyTargets.FirstOrDefaultAsync(t => t.Id == id)
                      ?? throw BizException.NotFound("绩效指标不存在");
         var (monthKey, _, _) = ResolveMonth(request.Month);
@@ -182,6 +186,10 @@ public class PerformanceService
         ValidateTargetValues(request);
         var user = await _db.SysUsers.AsNoTracking().Include(u => u.Dept).FirstOrDefaultAsync(u => u.Id == target.UserId)
                    ?? throw new BizException("员工不存在");
+        if (!scope.CanAccessUser(user.Id, user.DeptId))
+        {
+            throw new BizException("该绩效指标所属员工不在当前账号的数据范围内", 403);
+        }
         target.LeadTargetCount = request.LeadTargetCount;
         target.OpportunityTargetCount = request.OpportunityTargetCount;
         target.OrderTargetCount = request.OrderTargetCount;
@@ -192,6 +200,25 @@ public class PerformanceService
         target.UpdatedAt = DateTime.Now;
         await _db.SaveChangesAsync();
         return await ComputeItemAsync(target, user);
+    }
+
+    /// <summary>按当前账号数据范围过滤绩效指标查询。</summary>
+    private IQueryable<PerfMonthlyTarget> ApplyTargetScope(IQueryable<PerfMonthlyTarget> query, DataScopeContext scope)
+    {
+        if (scope.IsAll) return query;
+        if (scope.IsSelfOnly) return query.Where(t => t.UserId == scope.UserId);
+        var allowedDeptIds = scope.AllowedDeptIdList();
+        return query.Where(t => t.UserId == scope.UserId
+                                || _db.SysUsers.Any(u => u.Id == t.UserId && u.DeptId != null && allowedDeptIds.Contains(u.DeptId.Value)));
+    }
+
+    /// <summary>按当前账号数据范围过滤用户查询。</summary>
+    private static IQueryable<SysUser> ApplyUserScope(IQueryable<SysUser> query, DataScopeContext scope)
+    {
+        if (scope.IsAll) return query;
+        if (scope.IsSelfOnly) return query.Where(u => u.Id == scope.UserId);
+        var allowedDeptIds = scope.AllowedDeptIdList();
+        return query.Where(u => u.Id == scope.UserId || (u.DeptId != null && allowedDeptIds.Contains(u.DeptId.Value)));
     }
 
     /// <summary>查询并组装单个员工当前月的绩效结果。</summary>

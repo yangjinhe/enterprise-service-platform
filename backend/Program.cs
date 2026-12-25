@@ -31,12 +31,14 @@ builder.Services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<AppDbCo
 
 // ---------- 基础设施与业务服务 ----------
 builder.Services.AddMemoryCache();
+builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton<CacheMetrics>();
 builder.Services.AddSingleton<ProcessMetricsCollector>();
 builder.Services.AddSingleton<BusinessNoService>();
 builder.Services.AddSingleton<ApiLogQueue>();
 builder.Services.AddSingleton<NodeHealthService>();
 builder.Services.AddScoped<IPermissionService, PermissionService>();
+builder.Services.AddScoped<IDataScopeService, DataScopeService>();
 builder.Services.AddScoped<DocumentService>();
 builder.Services.AddScoped<CustomerService>();
 builder.Services.AddScoped<SettlementService>();

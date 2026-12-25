@@ -37,7 +37,7 @@ public class SyncOrderSettlementHandler : ISyncTaskHandler
         foreach (var order in orders)
         {
             var (doc, created) = await _settlementService.EnsureForOrderAsync(db, order, 0, "系统同步",
-                "SYNC_ORDER_SETTLEMENT", "同步任务补建结算单");
+                "SYNC_ORDER_SETTLEMENT", "同步任务补建结算单", order.OwnerDeptId);
             if (created) createdNos.Add(doc.DocNo);
         }
 

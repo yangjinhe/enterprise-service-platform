@@ -24,7 +24,7 @@ public class SettlementService
     /// 调用方若开启事务，本方法内的 SaveChanges 仍在事务范围内。
     /// </summary>
     public async Task<(BizDocument Document, bool Created)> EnsureForOrderAsync(
-        AppDbContext db, BizOrder order, int operatorId, string operatorName, string source, string comment)
+        AppDbContext db, BizOrder order, int operatorId, string operatorName, string source, string comment, int? applicantDeptId = null)
     {
         // 结算单号同样占用单据号序列，因此必须在单据锁内完成查重、取号与保存，避免并发生成重复单号或重复结算单。
         return await _noService.WithDocNoLockAsync(async () =>
@@ -50,6 +50,8 @@ public class SettlementService
                 Title = $"订单结算 - {order.OrderNo}",
                 ApplicantId = operatorId,
                 ApplicantName = operatorName,
+                // 结算单数据范围跟随订单归属部门，而不是触发结算的系统/管理员部门。
+                ApplicantDeptId = applicantDeptId ?? order.OwnerDeptId,
                 RequestService = "SettlementService",
                 Amount = order.Amount,
                 RefOrderId = order.Id,

@@ -13,17 +13,27 @@ public class CustomerService
 {
     private static readonly SemaphoreSlim CodeLock = new(1, 1);
     private readonly AppDbContext _db;
+    private readonly IDataScopeService _dataScope;
 
-    public CustomerService(AppDbContext db)
+    public CustomerService(AppDbContext db, IDataScopeService dataScope)
     {
         _db = db;
+        _dataScope = dataScope;
     }
 
-    /// <summary>分页查询客户，附带每户历史订单数、累计订单额、进行中占用额度与可用额度。</summary>
+    /// <summary>分页查询客户，附带每户历史订单数、累计订单额、进行中占用额度与可用额度，并按数据范围过滤。</summary>
     public async Task<PageResult<CustomerDto>> GetPagedAsync(CustomerQuery query)
     {
         query.Normalize();
+        var scope = await _dataScope.GetCurrentAsync();
         var source = _db.BizCustomers.AsNoTracking().AsQueryable();
+        if (!scope.IsAll)
+        {
+            var allowedDeptIds = scope.AllowedDeptIdList();
+            source = scope.IsSelfOnly
+                ? source.Where(c => c.OwnerId == scope.UserId)
+                : source.Where(c => c.OwnerId == scope.UserId || (c.OwnerDeptId != null && allowedDeptIds.Contains(c.OwnerDeptId.Value)));
+        }
         var keyword = query.Keyword?.Trim();
         if (!string.IsNullOrEmpty(keyword))
         {
@@ -50,10 +60,19 @@ public class CustomerService
         };
     }
 
-    /// <summary>返回全部客户下拉选项（含停用客户），并实时计算授信占用，供订单表单选择与额度提示。</summary>
+    /// <summary>返回数据范围内的客户下拉选项（含停用客户），并实时计算授信占用，供订单表单选择与额度提示。</summary>
     public async Task<List<CustomerOptionDto>> GetOptionsAsync()
     {
-        var customers = await _db.BizCustomers.AsNoTracking().OrderByDescending(c => c.Status).ThenBy(c => c.Id).ToListAsync();
+        var scope = await _dataScope.GetCurrentAsync();
+        var source = _db.BizCustomers.AsNoTracking().AsQueryable();
+        if (!scope.IsAll)
+        {
+            var allowedDeptIds = scope.AllowedDeptIdList();
+            source = scope.IsSelfOnly
+                ? source.Where(c => c.OwnerId == scope.UserId)
+                : source.Where(c => c.OwnerId == scope.UserId || (c.OwnerDeptId != null && allowedDeptIds.Contains(c.OwnerDeptId.Value)));
+        }
+        var customers = await source.OrderByDescending(c => c.Status).ThenBy(c => c.Id).ToListAsync();
         var stats = await LoadOrderStatsAsync(customers.Select(c => c.Id).ToList());
         return customers.Select(c =>
         {
@@ -75,6 +94,7 @@ public class CustomerService
     /// <summary>新增客户；客户编号留空时按 CUS-001 规则自动递增生成。</summary>
     public async Task<CustomerDto> CreateAsync(SaveCustomerRequest request)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var name = NormalizeName(request.Name);
         var level = request.Level ?? throw new BizException("请选择客户等级");
         ValidateCreditLimit(request.CreditLimit);
@@ -105,6 +125,8 @@ public class CustomerService
                 ContactPhone = Clean(request.ContactPhone),
                 CreditLimit = request.CreditLimit,
                 Status = status,
+                OwnerId = scope.UserId > 0 ? scope.UserId : null,
+                OwnerDeptId = scope.DeptId,
                 CreatedAt = DateTime.Now
             };
             _db.BizCustomers.Add(entity);
@@ -117,8 +139,17 @@ public class CustomerService
     /// <summary>修改客户资料；授信额度不得低于进行中订单占用额度，存在进行中订单时不可停用。</summary>
     public async Task<CustomerDto> UpdateAsync(int id, SaveCustomerRequest request)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var customer = await _db.BizCustomers.FirstOrDefaultAsync(c => c.Id == id)
                        ?? throw BizException.NotFound("客户不存在");
+        if (customer.OwnerId.HasValue)
+        {
+            scope.EnsureAccess(customer.OwnerId.Value, customer.OwnerDeptId, "客户");
+        }
+        else if (!scope.IsAll)
+        {
+            throw new BizException("无权访问该客户（不在当前账号的数据范围内）", 403);
+        }
         var name = NormalizeName(request.Name);
         var level = request.Level ?? throw new BizException("请选择客户等级");
         ValidateCreditLimit(request.CreditLimit);
@@ -148,8 +179,17 @@ public class CustomerService
     /// <summary>删除没有任何订单记录的客户；存在关联订单时要求改用停用。</summary>
     public async Task DeleteAsync(int id)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var customer = await _db.BizCustomers.FirstOrDefaultAsync(c => c.Id == id)
                        ?? throw BizException.NotFound("客户不存在");
+        if (customer.OwnerId.HasValue)
+        {
+            scope.EnsureAccess(customer.OwnerId.Value, customer.OwnerDeptId, "客户");
+        }
+        else if (!scope.IsAll)
+        {
+            throw new BizException("无权访问该客户（不在当前账号的数据范围内）", 403);
+        }
         if (await _db.BizOrders.AnyAsync(o => o.CustomerId == id))
         {
             throw new BizException("该客户存在关联订单，无法删除，请改为停用");

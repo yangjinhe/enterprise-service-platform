@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
+import { ElMessage, ElMessageBox, type ElTree, type FormInstance, type FormRules } from 'element-plus'
 import {
   createDepartmentApi,
   createUserApi,
@@ -8,13 +8,24 @@ import {
   deleteUserApi,
   getDepartmentsApi,
   getRolesApi,
+  getUserPermissionTreeApi,
+  getUserPermissionsApi,
   getUsersApi,
   resetUserPasswordApi,
   updateDepartmentApi,
+  updateUserPermissionsApi,
   updateUserApi
 } from '@/api/system'
 import { useUserStore } from '@/stores/user'
-import type { DepartmentItem, RoleItem, UserItem } from '@/types'
+import type {
+  DataScope,
+  DepartmentItem,
+  DepartmentType,
+  PermissionNode,
+  RoleItem,
+  UserItem,
+  UserPermissionConfig
+} from '@/types'
 import { formatDateTime } from '@/utils/format'
 
 // 组织与用户：左侧组织树（部门增删改），右侧用户分页列表（CRUD、角色分配、启停、重置密码）。
@@ -55,6 +66,35 @@ const filters = reactive<{
 const canManageUser = computed(() => userStore.can('sys:user:manage'))
 const canManageDept = computed(() => userStore.can('sys:dept:manage'))
 const totalDeptUsers = computed(() => depts.value.reduce((sum, dept) => sum + dept.userCount, 0))
+
+const deptTypeOptions: Array<{ value: DepartmentType; label: string }> = [
+  { value: 'COMPANY', label: '总公司' },
+  { value: 'BUSINESS_CENTER', label: '业务中心' },
+  { value: 'SALES_TEAM', label: '销售团队' },
+  { value: 'DEPARTMENT', label: '普通部门' }
+]
+
+/** 组织节点类型中文名。 */
+function deptTypeLabel(type: DepartmentType | undefined): string {
+  return deptTypeOptions.find((item) => item.value === type)?.label ?? '普通部门'
+}
+
+const dataScopeLabels: Record<DataScope, string> = {
+  ALL: '全部数据',
+  DEPT_AND_CHILDREN: '本部门及下级',
+  DEPT: '本部门',
+  SELF: '仅本人'
+}
+
+/** 数据范围中文名。 */
+function dataScopeLabel(scope: DataScope | undefined): string {
+  return scope ? dataScopeLabels[scope] : '仅本人'
+}
+
+/** 根据用户所属角色取数据范围（用于列表展示）。 */
+function userRoleScope(row: UserItem): DataScope {
+  return roles.value.find((role) => role.id === row.roleId)?.dataScope ?? 'SELF'
+}
 
 /** 把扁平部门列表构建为带汇总人数的树，供组织树和树形下拉复用。 */
 function buildDeptTree(list: DepartmentItem[]): DeptTreeNode[] {
@@ -171,12 +211,14 @@ const deptForm = reactive<{
   parentId: number | undefined | null
   name: string
   leader: string
+  type: DepartmentType
   sortOrder: number
   status: number
 }>({
   parentId: null,
   name: '',
   leader: '',
+  type: 'DEPARTMENT',
   sortOrder: 0,
   status: 1
 })
@@ -204,6 +246,7 @@ async function openDeptCreate(parentId: number | null) {
   deptForm.parentId = parentId
   deptForm.name = ''
   deptForm.leader = ''
+  deptForm.type = parentId === null ? 'COMPANY' : 'DEPARTMENT'
   deptForm.sortOrder = 0
   deptForm.status = 1
   deptDialogVisible.value = true
@@ -218,6 +261,7 @@ async function openDeptEdit(data: DeptTreeNode) {
   deptForm.parentId = data.parentId
   deptForm.name = data.name
   deptForm.leader = data.leader ?? ''
+  deptForm.type = data.type ?? 'DEPARTMENT'
   deptForm.sortOrder = data.sortOrder
   deptForm.status = data.status
   deptDialogVisible.value = true
@@ -236,6 +280,7 @@ async function submitDeptForm() {
       parentId: typeof deptForm.parentId === 'number' ? deptForm.parentId : null,
       name: deptForm.name.trim(),
       leader: deptForm.leader.trim() || null,
+      type: deptForm.type,
       sortOrder: deptForm.sortOrder,
       status: deptForm.status
     }
@@ -337,7 +382,8 @@ async function openUserCreate() {
   userForm.username = ''
   userForm.realName = ''
   userForm.deptId = filters.deptId === '' ? null : filters.deptId
-  userForm.roleId = roles.value.find((role) => role.code === 'OPERATOR')?.id
+  userForm.roleId = roles.value.find((role) => role.code === 'SALES')?.id
+    ?? roles.value.find((role) => role.code === 'OPERATOR')?.id
   userForm.email = ''
   userForm.phone = ''
   userForm.password = ''
@@ -466,11 +512,97 @@ async function handleDeleteUser(row: UserItem) {
   }
 }
 
+// ---------- 个人菜单权限配置 ----------
+const permDialogVisible = ref(false)
+const permLoading = ref(false)
+const permSubmitting = ref(false)
+const permUser = ref<UserItem | null>(null)
+const permConfig = ref<UserPermissionConfig | null>(null)
+const permTree = ref<PermissionNode[]>([])
+const permTreeRef = ref<InstanceType<typeof ElTree> | null>(null)
+
+/** 收集权限树全部叶子节点 ID（菜单/按钮页面的实际权限点）。 */
+function collectLeafPermissionIds(nodes: PermissionNode[]): number[] {
+  const result: number[] = []
+  const walk = (list: PermissionNode[]) => {
+    list.forEach((node) => {
+      if (node.children.length === 0) result.push(node.id)
+      else walk(node.children)
+    })
+  }
+  walk(nodes)
+  return result
+}
+
+const permLeafIds = computed(() => new Set(collectLeafPermissionIds(permTree.value)))
+
+/** 计算角色继承 + 个人覆盖后的有效权限 ID 集合。 */
+function effectivePermissionIds(config: UserPermissionConfig): number[] {
+  const result = new Set(config.rolePermissionIds)
+  config.denyPermissionIds.forEach((id) => result.delete(id))
+  config.allowPermissionIds.forEach((id) => result.add(id))
+  return Array.from(result)
+}
+
+/** 打开个人菜单权限配置对话框。 */
+async function openUserPermissions(row: UserItem) {
+  permUser.value = row
+  permConfig.value = null
+  permDialogVisible.value = true
+  permLoading.value = true
+  try {
+    const [tree, config] = await Promise.all([
+      permTree.value.length > 0 ? Promise.resolve(permTree.value) : getUserPermissionTreeApi(),
+      getUserPermissionsApi(row.id)
+    ])
+    permTree.value = tree
+    permConfig.value = config
+    await nextTick()
+    initUserPermissionTree()
+  } catch {
+    permDialogVisible.value = false
+  } finally {
+    permLoading.value = false
+  }
+}
+
+/** 对话框打开后按“角色权限 ± 个人覆盖”的叶子节点回显勾选状态。 */
+function initUserPermissionTree() {
+  const config = permConfig.value
+  if (!config || !permTreeRef.value) return
+  const checkedLeaves = effectivePermissionIds(config).filter((id) => permLeafIds.value.has(id))
+  permTreeRef.value.setCheckedKeys(checkedLeaves)
+}
+
+/** 保存个人权限覆盖：与角色权限相比的新增项记 ALLOW，被取消项记 DENY。 */
+async function submitUserPermissions() {
+  const config = permConfig.value
+  const user = permUser.value
+  const tree = permTreeRef.value
+  if (!config || !user || !tree) return
+  const checked = (tree.getCheckedKeys(false) as Array<string | number>).map(Number)
+  const halfChecked = (tree.getHalfCheckedKeys() as Array<string | number>).map(Number)
+  const effective = new Set([...checked, ...halfChecked])
+  const roleIds = new Set(config.rolePermissionIds)
+  const allowPermissionIds = [...effective].filter((id) => !roleIds.has(id))
+  const denyPermissionIds = config.rolePermissionIds.filter((id) => !effective.has(id))
+  permSubmitting.value = true
+  try {
+    await updateUserPermissionsApi(user.id, { allowPermissionIds, denyPermissionIds })
+    ElMessage.success(`用户“${user.realName}”的菜单权限已更新并立即生效`)
+    permDialogVisible.value = false
+  } catch {
+    // 错误提示由 Axios 拦截器处理。
+  } finally {
+    permSubmitting.value = false
+  }
+}
+
 /** 根据角色编码返回标签颜色，内置角色更醒目。 */
 function roleTagType(code: string | null): 'danger' | 'warning' | 'success' | 'info' {
-  if (code === 'ADMIN') return 'danger'
-  if (code === 'AUDITOR') return 'warning'
-  if (code === 'OPERATOR') return 'success'
+  if (code === 'ADMIN' || code === 'BOSS') return 'danger'
+  if (code === 'DIRECTOR' || code === 'AUDITOR') return 'warning'
+  if (code === 'SALES_SUPERVISOR' || code === 'OPERATOR') return 'success'
   return 'info'
 }
 
@@ -521,6 +653,7 @@ onMounted(() => {
                 <span class="dept-label">
                   <el-icon><OfficeBuilding /></el-icon>
                   <span class="dept-name" :title="data.name">{{ data.name }}</span>
+                  <span v-if="data.type && data.type !== 'DEPARTMENT'" class="dept-type-tag">{{ deptTypeLabel(data.type) }}</span>
                   <span class="dept-count">{{ data.totalUserCount }}</span>
                 </span>
                 <span v-if="canManageDept" class="dept-actions">
@@ -590,6 +723,13 @@ onMounted(() => {
               <el-tag :type="roleTagType(row.roleCode)" size="small" effect="light">{{ row.roleName || '—' }}</el-tag>
             </template>
           </el-table-column>
+          <el-table-column label="数据范围" width="112">
+            <template #default="{ row }">
+              <el-tag size="small" effect="plain" :type="userRoleScope(row) === 'ALL' ? 'danger' : userRoleScope(row) === 'SELF' ? 'info' : 'warning'">
+                {{ dataScopeLabel(userRoleScope(row)) }}
+              </el-tag>
+            </template>
+          </el-table-column>
           <el-table-column label="联系方式" min-width="146">
             <template #default="{ row }">
               <div class="contact-line">{{ row.email || '未填写邮箱' }}</div>
@@ -618,9 +758,10 @@ onMounted(() => {
               <span v-else class="muted">从未登录</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="188">
+          <el-table-column label="操作" width="258">
             <template #default="{ row }">
               <div class="table-actions">
+                <el-button v-if="canManageUser" link type="primary" size="small" @click="openUserPermissions(row)">菜单权限</el-button>
                 <el-button v-if="canManageUser" link type="primary" size="small" @click="openUserEdit(row)">编辑</el-button>
                 <el-button v-if="canManageUser" link type="warning" size="small" @click="handleResetPassword(row)">重置密码</el-button>
                 <el-tooltip v-if="canManageUser" :disabled="row.id !== userStore.profile?.id" content="不能删除当前登录账号" placement="top">
@@ -669,14 +810,21 @@ onMounted(() => {
           <el-form-item label="部门名称" prop="name">
             <el-input v-model="deptForm.name" maxlength="100" placeholder="请输入部门名称" />
           </el-form-item>
-          <el-form-item label="负责人（选填）">
-            <el-input v-model="deptForm.leader" maxlength="50" placeholder="部门负责人姓名" />
+          <el-form-item label="组织类型">
+            <el-select v-model="deptForm.type" placeholder="请选择组织类型" style="width: 100%">
+              <el-option v-for="item in deptTypeOptions" :key="item.value" :label="`${item.label}（${item.value}）`" :value="item.value" />
+            </el-select>
           </el-form-item>
         </div>
         <div class="form-grid">
+          <el-form-item label="负责人（选填）">
+            <el-input v-model="deptForm.leader" maxlength="50" placeholder="部门负责人姓名" />
+          </el-form-item>
           <el-form-item label="排序号">
             <el-input-number v-model="deptForm.sortOrder" :min="0" :max="9999" controls-position="right" style="width: 100%" />
           </el-form-item>
+        </div>
+        <div class="form-grid">
           <el-form-item label="部门状态">
             <el-radio-group v-model="deptForm.status">
               <el-radio-button :value="1">启用</el-radio-button>
@@ -756,6 +904,49 @@ onMounted(() => {
       <template #footer>
         <el-button @click="userDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="userSubmitting" @click="submitUserForm">{{ userDialogMode === 'create' ? '创建用户' : '保存修改' }}</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 个人菜单权限配置 -->
+    <el-dialog
+      v-model="permDialogVisible"
+      :title="`菜单权限 · ${permUser?.realName ?? ''}（${permUser?.username ?? ''}）`"
+      width="640px"
+      append-to-body
+      :close-on-click-modal="false"
+      @opened="initUserPermissionTree"
+    >
+      <div v-loading="permLoading" class="perm-banner">
+        <div class="perm-role-line">
+          <span>所属角色：<el-tag size="small" effect="light">{{ permConfig?.roleName || '—' }}（{{ permConfig?.roleCode || '—' }}）</el-tag></span>
+          <span>数据范围：<el-tag size="small" effect="plain" type="warning">{{ dataScopeLabel(permConfig?.roleDataScope) }}</el-tag></span>
+        </div>
+        <div class="perm-tip">
+          默认继承角色权限；勾选/取消即可为当前用户单独追加或移除菜单与按钮权限，保存后立即生效。数据范围由角色与所属部门决定。
+        </div>
+      </div>
+      <div class="perm-tree-wrap">
+        <el-tree
+          ref="permTreeRef"
+          class="perm-tree"
+          :data="permTree"
+          node-key="id"
+          show-checkbox
+          default-expand-all
+          :props="{ label: 'name', children: 'children' }"
+        >
+          <template #default="{ data }">
+            <span class="perm-node">
+              <span class="perm-name">{{ data.name }}</span>
+              <el-tag size="small" :type="data.type === 'MENU' ? 'primary' : 'info'" effect="plain">{{ data.type === 'MENU' ? '菜单' : '按钮' }}</el-tag>
+              <span class="mono perm-code">{{ data.code }}</span>
+            </span>
+          </template>
+        </el-tree>
+      </div>
+      <template #footer>
+        <el-button @click="permDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="permSubmitting" :disabled="permLoading" @click="submitUserPermissions">保存菜单权限</el-button>
       </template>
     </el-dialog>
   </div>
@@ -1043,6 +1234,66 @@ onMounted(() => {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0 16px;
+}
+
+.dept-type-tag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #eff6ff;
+  color: #2563eb;
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.perm-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 9px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.perm-role-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  font-size: 12.5px;
+  color: #475569;
+}
+
+.perm-tip {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #64748b;
+}
+
+.perm-tree-wrap {
+  max-height: 420px;
+  overflow-y: auto;
+  padding: 6px 4px;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+}
+
+.perm-tree {
+  background: transparent;
+}
+
+.perm-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.perm-code {
+  color: #94a3b8;
+  font-size: 11px;
 }
 
 @media (max-width: 1560px) {

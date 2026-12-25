@@ -36,6 +36,9 @@ public interface IPermissionService
 
     /// <summary>角色或角色权限发生变化后清除对应缓存。</summary>
     void InvalidateRole(int roleId);
+
+    /// <summary>用户角色或个人菜单权限发生变化后清除对应缓存。</summary>
+    void InvalidateUser(int userId);
 }
 
 /// <summary>IPermissionService 的默认实现，ADMIN 角色始终拥有全部权限码。</summary>
@@ -53,19 +56,44 @@ public class PermissionService : IPermissionService
         _metrics = metrics;
     }
 
+    /// <summary>个人权限覆盖缓存项：ALLOW 追加、DENY 移除。</summary>
+    private sealed record UserPermissionOverrides(List<string> Allow, List<string> Deny);
+
     public async Task<List<string>> GetUserPermissionCodesAsync(int userId)
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
         var user = await db.SysUsers.AsNoTracking()
             .Where(u => u.Id == userId)
-            .Select(u => new { u.RoleId, u.Status })
+            .Select(u => new
+            {
+                u.RoleId,
+                u.Status,
+                RoleCode = u.Role != null ? u.Role.Code : null,
+                RoleStatus = u.Role != null ? u.Role.Status : 0
+            })
             .FirstOrDefaultAsync();
-        if (user is null || user.Status != 1)
+        if (user is null || user.Status != 1 || user.RoleStatus != 1)
         {
             return new List<string>();
         }
 
-        return await GetRolePermissionCodesAsync(user.RoleId);
+        var roleCodes = await GetRolePermissionCodesAsync(user.RoleId);
+        // 超级管理员固定拥有全部权限，不允许通过个人覆盖削减。
+        if (string.Equals(user.RoleCode, "ADMIN", StringComparison.OrdinalIgnoreCase))
+        {
+            return roleCodes;
+        }
+
+        var overrides = await GetUserOverridesAsync(userId);
+        if (overrides.Allow.Count == 0 && overrides.Deny.Count == 0)
+        {
+            return roleCodes;
+        }
+
+        var effective = new HashSet<string>(roleCodes, StringComparer.OrdinalIgnoreCase);
+        foreach (var deny in overrides.Deny) effective.Remove(deny);
+        foreach (var allow in overrides.Allow) effective.Add(allow);
+        return effective.ToList();
     }
 
     public async Task<List<string>> GetRolePermissionCodesAsync(int roleId)
@@ -109,8 +137,37 @@ public class PermissionService : IPermissionService
         return codes;
     }
 
+    /// <summary>读取个人权限覆盖（带缓存）；用户无覆盖时返回空集合。</summary>
+    private async Task<UserPermissionOverrides> GetUserOverridesAsync(int userId)
+    {
+        var cacheKey = $"perm:user:{userId}:overrides";
+        if (_cache.TryGetValue(cacheKey, out UserPermissionOverrides? cached) && cached is not null)
+        {
+            _metrics.RecordHit();
+            return cached;
+        }
+
+        _metrics.RecordMiss();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var rows = await db.SysUserPermissions.AsNoTracking()
+            .Where(up => up.UserId == userId)
+            .Join(db.SysPermissions.AsNoTracking(), up => up.PermissionId, p => p.Id,
+                (up, p) => new { up.Effect, p.Code })
+            .ToListAsync();
+        var overrides = new UserPermissionOverrides(
+            rows.Where(x => x.Effect == PermissionEffect.ALLOW).Select(x => x.Code).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            rows.Where(x => x.Effect == PermissionEffect.DENY).Select(x => x.Code).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+        _cache.Set(cacheKey, overrides, CacheDuration);
+        return overrides;
+    }
+
     public void InvalidateRole(int roleId)
     {
         _cache.Remove($"perm:role:{roleId}");
+    }
+
+    public void InvalidateUser(int userId)
+    {
+        _cache.Remove($"perm:user:{userId}:overrides");
     }
 }

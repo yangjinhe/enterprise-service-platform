@@ -1,6 +1,7 @@
 using EnterpriseServicePlatform.Common;
 using EnterpriseServicePlatform.Data;
 using EnterpriseServicePlatform.Domain.Entities;
+using EnterpriseServicePlatform.Domain.Enums;
 using EnterpriseServicePlatform.DTOs;
 using EnterpriseServicePlatform.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -15,11 +16,13 @@ public class SysRolesController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly IPermissionService _permissionService;
+    private readonly IDataScopeService _dataScope;
 
-    public SysRolesController(AppDbContext db, IPermissionService permissionService)
+    public SysRolesController(AppDbContext db, IPermissionService permissionService, IDataScopeService dataScope)
     {
         _db = db;
         _permissionService = permissionService;
+        _dataScope = dataScope;
     }
 
     /// <summary>返回全部角色，附带用户数、权限数与权限 ID 集合（供权限树回显）。</summary>
@@ -65,6 +68,7 @@ public class SysRolesController : ControllerBase
     [Audit("角色权限", "新增角色")]
     public async Task<ApiResponse<RoleDto>> Create([FromBody] SaveRoleRequest request)
     {
+        await EnsureAllDataScopeAsync();
         var code = request.Code?.Trim().ToUpperInvariant();
         if (string.IsNullOrEmpty(code)) throw new BizException("请输入角色编码");
         if (await _db.SysRoles.AnyAsync(r => r.Code == code))
@@ -77,6 +81,7 @@ public class SysRolesController : ControllerBase
             Code = code,
             Name = request.Name.Trim(),
             Description = Clean(request.Description),
+            DataScope = request.DataScope ?? DataScope.SELF,
             Status = request.Status,
             CreatedAt = DateTime.Now
         };
@@ -91,6 +96,7 @@ public class SysRolesController : ControllerBase
     [Audit("角色权限", "修改角色")]
     public async Task<ApiResponse<RoleDto>> Update(int id, [FromBody] SaveRoleRequest request)
     {
+        await EnsureAllDataScopeAsync();
         var role = await _db.SysRoles.FirstOrDefaultAsync(r => r.Id == id)
                    ?? throw BizException.NotFound("角色不存在");
         ValidateStatus(request.Status);
@@ -100,6 +106,7 @@ public class SysRolesController : ControllerBase
         }
         role.Name = request.Name.Trim();
         role.Description = Clean(request.Description);
+        role.DataScope = IsAdminRole(role) ? DataScope.ALL : (request.DataScope ?? role.DataScope);
         role.Status = IsAdminRole(role) ? 1 : request.Status;
         await _db.SaveChangesAsync();
         _permissionService.InvalidateRole(role.Id);
@@ -112,6 +119,7 @@ public class SysRolesController : ControllerBase
     [Audit("角色权限", "删除角色")]
     public async Task<ApiResponse<object?>> Delete(int id)
     {
+        await EnsureAllDataScopeAsync();
         var role = await _db.SysRoles.FirstOrDefaultAsync(r => r.Id == id)
                    ?? throw BizException.NotFound("角色不存在");
         if (IsAdminRole(role)) throw new BizException("超级管理员角色不可删除");
@@ -131,6 +139,7 @@ public class SysRolesController : ControllerBase
     [Audit("角色权限", "配置角色权限")]
     public async Task<ApiResponse<RoleDto>> UpdatePermissions(int id, [FromBody] UpdateRolePermissionsRequest request)
     {
+        await EnsureAllDataScopeAsync();
         var role = await _db.SysRoles.FirstOrDefaultAsync(r => r.Id == id)
                    ?? throw BizException.NotFound("角色不存在");
         if (IsAdminRole(role))
@@ -177,6 +186,7 @@ public class SysRolesController : ControllerBase
                 Code = r.Code,
                 Name = r.Name,
                 Description = r.Description,
+                DataScope = r.DataScope,
                 Status = r.Status,
                 CreatedAt = r.CreatedAt,
                 UserCount = userCounts.GetValueOrDefault(r.Id),
@@ -187,6 +197,16 @@ public class SysRolesController : ControllerBase
     }
 
     private static bool IsAdminRole(SysRole role) => string.Equals(role.Code, "ADMIN", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>角色与权限配置属于全局安全配置，仅全部数据范围账号（老板/超级管理员）可修改。</summary>
+    private async Task EnsureAllDataScopeAsync()
+    {
+        var scope = await _dataScope.GetCurrentAsync();
+        if (!scope.IsAll)
+        {
+            throw new BizException("仅老板或超级管理员可维护角色与权限", 403);
+        }
+    }
 
     private static void ValidateStatus(int status)
     {

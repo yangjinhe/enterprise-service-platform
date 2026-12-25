@@ -67,6 +67,14 @@ namespace EnterpriseServicePlatform.Migrations
                         .HasColumnType("varchar(150)")
                         .HasColumnName("name");
 
+                    b.Property<int?>("OwnerDeptId")
+                        .HasColumnType("int")
+                        .HasColumnName("owner_dept_id");
+
+                    b.Property<int?>("OwnerId")
+                        .HasColumnType("int")
+                        .HasColumnName("owner_id");
+
                     b.Property<int>("Status")
                         .HasColumnType("int")
                         .HasColumnName("status");
@@ -75,6 +83,10 @@ namespace EnterpriseServicePlatform.Migrations
 
                     b.HasIndex("CustomerCode")
                         .IsUnique();
+
+                    b.HasIndex("OwnerDeptId");
+
+                    b.HasIndex("OwnerId");
 
                     b.ToTable("biz_customers", (string)null);
                 });
@@ -91,6 +103,10 @@ namespace EnterpriseServicePlatform.Migrations
                     b.Property<decimal?>("Amount")
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("amount");
+
+                    b.Property<int?>("ApplicantDeptId")
+                        .HasColumnType("int")
+                        .HasColumnName("applicant_dept_id");
 
                     b.Property<int>("ApplicantId")
                         .HasColumnType("int")
@@ -154,6 +170,8 @@ namespace EnterpriseServicePlatform.Migrations
                         .HasColumnName("updated_at");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ApplicantDeptId");
 
                     b.HasIndex("CreatedAt");
 
@@ -270,6 +288,10 @@ namespace EnterpriseServicePlatform.Migrations
                         .HasColumnType("varchar(150)")
                         .HasColumnName("name");
 
+                    b.Property<int?>("OwnerDeptId")
+                        .HasColumnType("int")
+                        .HasColumnName("owner_dept_id");
+
                     b.Property<int>("OwnerId")
                         .HasColumnType("int")
                         .HasColumnName("owner_id");
@@ -301,6 +323,8 @@ namespace EnterpriseServicePlatform.Migrations
 
                     b.HasIndex("LeadNo")
                         .IsUnique();
+
+                    b.HasIndex("OwnerDeptId");
 
                     b.HasIndex("OwnerId");
 
@@ -362,6 +386,10 @@ namespace EnterpriseServicePlatform.Migrations
                         .HasColumnType("int")
                         .HasColumnName("order_id");
 
+                    b.Property<int?>("OwnerDeptId")
+                        .HasColumnType("int")
+                        .HasColumnName("owner_dept_id");
+
                     b.Property<int>("OwnerId")
                         .HasColumnType("int")
                         .HasColumnName("owner_id");
@@ -405,6 +433,8 @@ namespace EnterpriseServicePlatform.Migrations
 
                     b.HasIndex("OrderId");
 
+                    b.HasIndex("OwnerDeptId");
+
                     b.HasIndex("OwnerId");
 
                     b.ToTable("biz_opportunities", (string)null);
@@ -445,6 +475,10 @@ namespace EnterpriseServicePlatform.Migrations
                         .HasColumnType("varchar(50)")
                         .HasColumnName("order_no");
 
+                    b.Property<int?>("OwnerDeptId")
+                        .HasColumnType("int")
+                        .HasColumnName("owner_dept_id");
+
                     b.Property<int>("OwnerId")
                         .HasColumnType("int")
                         .HasColumnName("owner_id");
@@ -478,6 +512,8 @@ namespace EnterpriseServicePlatform.Migrations
 
                     b.HasIndex("OrderNo")
                         .IsUnique();
+
+                    b.HasIndex("OwnerDeptId");
 
                     b.ToTable("biz_orders", (string)null);
                 });
@@ -854,6 +890,10 @@ namespace EnterpriseServicePlatform.Migrations
                         .HasColumnType("varchar(50)")
                         .HasColumnName("leader");
 
+                    b.Property<int?>("LeaderUserId")
+                        .HasColumnType("int")
+                        .HasColumnName("leader_user_id");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -864,6 +904,12 @@ namespace EnterpriseServicePlatform.Migrations
                         .HasColumnType("int")
                         .HasColumnName("parent_id");
 
+                    b.Property<string>("Path")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)")
+                        .HasColumnName("path");
+
                     b.Property<int>("SortOrder")
                         .HasColumnType("int")
                         .HasColumnName("sort_order");
@@ -872,9 +918,17 @@ namespace EnterpriseServicePlatform.Migrations
                         .HasColumnType("int")
                         .HasColumnName("status");
 
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)")
+                        .HasColumnName("type");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ParentId");
+
+                    b.HasIndex("Path");
 
                     b.ToTable("sys_departments", (string)null);
                 });
@@ -1024,6 +1078,12 @@ namespace EnterpriseServicePlatform.Migrations
                         .HasColumnType("datetime(6)")
                         .HasColumnName("created_at");
 
+                    b.Property<string>("DataScope")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)")
+                        .HasColumnName("data_scope");
+
                     b.Property<string>("Description")
                         .HasMaxLength(200)
                         .HasColumnType("varchar(200)")
@@ -1131,6 +1191,29 @@ namespace EnterpriseServicePlatform.Migrations
                         .IsUnique();
 
                     b.ToTable("sys_users", (string)null);
+                });
+
+            modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.SysUserPermission", b =>
+                {
+                    b.Property<int>("UserId")
+                        .HasColumnType("int")
+                        .HasColumnName("user_id");
+
+                    b.Property<int>("PermissionId")
+                        .HasColumnType("int")
+                        .HasColumnName("permission_id");
+
+                    b.Property<string>("Effect")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("varchar(10)")
+                        .HasColumnName("effect");
+
+                    b.HasKey("UserId", "PermissionId");
+
+                    b.HasIndex("PermissionId");
+
+                    b.ToTable("sys_user_permissions", (string)null);
                 });
 
             modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.BizDocument", b =>
@@ -1246,6 +1329,25 @@ namespace EnterpriseServicePlatform.Migrations
                     b.Navigation("Dept");
 
                     b.Navigation("Role");
+                });
+
+            modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.SysUserPermission", b =>
+                {
+                    b.HasOne("EnterpriseServicePlatform.Domain.Entities.SysPermission", "Permission")
+                        .WithMany()
+                        .HasForeignKey("PermissionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("EnterpriseServicePlatform.Domain.Entities.SysUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Permission");
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("EnterpriseServicePlatform.Domain.Entities.BizCustomer", b =>

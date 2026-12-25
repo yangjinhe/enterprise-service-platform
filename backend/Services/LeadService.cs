@@ -13,19 +13,29 @@ public class LeadService
     private readonly AppDbContext _db;
     private readonly BusinessNoService _noService;
     private readonly OpportunityService _opportunityService;
+    private readonly IDataScopeService _dataScope;
 
-    public LeadService(AppDbContext db, BusinessNoService noService, OpportunityService opportunityService)
+    public LeadService(AppDbContext db, BusinessNoService noService, OpportunityService opportunityService, IDataScopeService dataScope)
     {
         _db = db;
         _noService = noService;
         _opportunityService = opportunityService;
+        _dataScope = dataScope;
     }
 
-    /// <summary>按关键字、状态、来源、归属销售分页查询线索（按创建时间倒序）。</summary>
+    /// <summary>按关键字、状态、来源、归属销售分页查询线索（按创建时间倒序），并按当前账号数据范围过滤。</summary>
     public async Task<PageResult<LeadDto>> GetPagedAsync(LeadQuery query)
     {
         query.Normalize();
+        var scope = await _dataScope.GetCurrentAsync();
         var source = _db.BizLeads.AsNoTracking().Include(l => l.Opportunity).AsQueryable();
+        if (!scope.IsAll)
+        {
+            var allowedDeptIds = scope.AllowedDeptIdList();
+            source = scope.IsSelfOnly
+                ? source.Where(l => l.OwnerId == scope.UserId)
+                : source.Where(l => l.OwnerId == scope.UserId || (l.OwnerDeptId != null && allowedDeptIds.Contains(l.OwnerDeptId.Value)));
+        }
         var keyword = query.Keyword?.Trim();
         if (!string.IsNullOrEmpty(keyword))
         {
@@ -53,11 +63,13 @@ public class LeadService
         };
     }
 
-    /// <summary>读取单条线索详情（含已转化商机信息）。</summary>
+    /// <summary>读取单条线索详情（含已转化商机信息），不在数据范围内时拒绝访问。</summary>
     public async Task<LeadDto> GetAsync(int id)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var lead = await _db.BizLeads.AsNoTracking().Include(l => l.Opportunity)
                        .FirstOrDefaultAsync(l => l.Id == id) ?? throw BizException.NotFound("线索不存在");
+        scope.EnsureAccess(lead.OwnerId, lead.OwnerDeptId, "线索");
         var owners = await LoadOwnerNamesAsync(new List<int> { lead.OwnerId });
         return ToDto(lead, owners.GetValueOrDefault(lead.OwnerId) ?? "未知用户");
     }
@@ -65,12 +77,14 @@ public class LeadService
     /// <summary>新建线索：默认归属当前操作人，线索号在进程内锁保护下按日递增生成。</summary>
     public async Task<LeadDto> CreateAsync(SaveLeadRequest request, OperatorInfo op)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var name = NormalizeName(request.Name, "线索名称");
         var companyName = NormalizeName(request.CompanyName, "客户/公司名称");
         var source = request.Source ?? throw new BizException("请选择线索来源");
         ValidateAmount(request.EstimatedAmount);
         var ownerId = request.OwnerId ?? op.Id;
-        await EnsureEnabledUserAsync(ownerId);
+        var owner = await EnsureEnabledUserAsync(ownerId);
+        scope.EnsureAssignable(owner.Id, owner.DeptId, "线索");
         var status = request.Status ?? LeadStatus.NEW;
         if (status is not (LeadStatus.NEW or LeadStatus.FOLLOWING))
         {
@@ -89,6 +103,7 @@ public class LeadService
                 Source = source,
                 EstimatedAmount = request.EstimatedAmount,
                 OwnerId = ownerId,
+                OwnerDeptId = owner.DeptId ?? scope.DeptId,
                 Status = status,
                 Remark = Clean(request.Remark),
                 CreatedAt = now,
@@ -104,8 +119,10 @@ public class LeadService
     /// <summary>编辑新建/跟进中的线索；状态可改为新建、跟进中或无效，但不能直接改为已转商机。</summary>
     public async Task<LeadDto> UpdateAsync(int id, SaveLeadRequest request)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var lead = await _db.BizLeads.FirstOrDefaultAsync(l => l.Id == id)
                    ?? throw BizException.NotFound("线索不存在");
+        scope.EnsureAccess(lead.OwnerId, lead.OwnerDeptId, "线索");
         if (lead.Status is LeadStatus.CONVERTED or LeadStatus.INVALID)
         {
             throw new BizException($"线索当前状态为“{BusinessLabels.LeadStatus(lead.Status)}”，不可再编辑");
@@ -115,7 +132,8 @@ public class LeadService
         var source = request.Source ?? throw new BizException("请选择线索来源");
         ValidateAmount(request.EstimatedAmount);
         var ownerId = request.OwnerId ?? lead.OwnerId;
-        await EnsureEnabledUserAsync(ownerId);
+        var owner = await EnsureEnabledUserAsync(ownerId);
+        scope.EnsureAssignable(owner.Id, owner.DeptId, "线索");
         var targetStatus = request.Status ?? lead.Status;
         if (targetStatus == LeadStatus.CONVERTED)
         {
@@ -132,6 +150,7 @@ public class LeadService
         lead.Source = source;
         lead.EstimatedAmount = request.EstimatedAmount;
         lead.OwnerId = ownerId;
+        lead.OwnerDeptId = owner.DeptId ?? lead.OwnerDeptId ?? scope.DeptId;
         lead.Status = targetStatus;
         lead.Remark = Clean(request.Remark);
         lead.UpdatedAt = DateTime.Now;
@@ -145,9 +164,11 @@ public class LeadService
     /// </summary>
     public async Task<OpportunityDto> ConvertAsync(int id, ConvertLeadRequest? request, OperatorInfo op)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         await using var tx = await _db.Database.BeginTransactionAsync();
         var lead = await _db.BizLeads.FromSqlInterpolated($"SELECT * FROM biz_leads WHERE id = {id} FOR UPDATE")
                        .FirstOrDefaultAsync() ?? throw BizException.NotFound("线索不存在");
+        scope.EnsureAccess(lead.OwnerId, lead.OwnerDeptId, "线索");
         if (lead.Status == LeadStatus.CONVERTED)
         {
             throw new BizException("该线索已转为商机，请勿重复转化");
@@ -172,10 +193,10 @@ public class LeadService
         return await _db.SysUsers.AsNoTracking().Where(u => ids.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.RealName);
     }
 
-    private async Task EnsureEnabledUserAsync(int userId)
+    private async Task<SysUser> EnsureEnabledUserAsync(int userId)
     {
-        var valid = await _db.SysUsers.AsNoTracking().AnyAsync(u => u.Id == userId && u.Status == 1);
-        if (!valid) throw new BizException("归属销售不存在或已被禁用");
+        var user = await _db.SysUsers.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId && u.Status == 1);
+        return user ?? throw new BizException("归属销售不存在或已被禁用");
     }
 
     private static string NormalizeName(string? value, string fieldName)

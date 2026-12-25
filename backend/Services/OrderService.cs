@@ -14,19 +14,29 @@ public class OrderService
     private readonly AppDbContext _db;
     private readonly BusinessNoService _noService;
     private readonly SettlementService _settlementService;
+    private readonly IDataScopeService _dataScope;
 
-    public OrderService(AppDbContext db, BusinessNoService noService, SettlementService settlementService)
+    public OrderService(AppDbContext db, BusinessNoService noService, SettlementService settlementService, IDataScopeService dataScope)
     {
         _db = db;
         _noService = noService;
         _settlementService = settlementService;
+        _dataScope = dataScope;
     }
 
-    /// <summary>分页查询订单，支持按订单号/标题/客户名关键字、状态与客户筛选。</summary>
+    /// <summary>分页查询订单，支持按订单号/标题/客户名关键字、状态与客户筛选，并按当前账号数据范围过滤。</summary>
     public async Task<PageResult<OrderDto>> GetPagedAsync(OrderQuery query)
     {
         query.Normalize();
+        var scope = await _dataScope.GetCurrentAsync();
         var source = _db.BizOrders.AsNoTracking().Include(o => o.Customer).Include(o => o.Opportunity).AsQueryable();
+        if (!scope.IsAll)
+        {
+            var allowedDeptIds = scope.AllowedDeptIdList();
+            source = scope.IsSelfOnly
+                ? source.Where(o => o.OwnerId == scope.UserId)
+                : source.Where(o => o.OwnerId == scope.UserId || (o.OwnerDeptId != null && allowedDeptIds.Contains(o.OwnerDeptId.Value)));
+        }
         var keyword = query.Keyword?.Trim();
         if (!string.IsNullOrEmpty(keyword))
         {
@@ -53,11 +63,13 @@ public class OrderService
         };
     }
 
-    /// <summary>读取单个订单详情（含客户、负责人、结算单状态）。</summary>
+    /// <summary>读取单个订单详情（含客户、负责人、结算单状态），不在数据范围内时拒绝访问。</summary>
     public async Task<OrderDto> GetAsync(int id)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var order = await _db.BizOrders.AsNoTracking().Include(o => o.Customer).Include(o => o.Opportunity).FirstOrDefaultAsync(o => o.Id == id)
                     ?? throw BizException.NotFound("订单不存在");
+        scope.EnsureAccess(order.OwnerId, order.OwnerDeptId, "订单");
         var owners = await LoadOwnerNamesAsync(new List<int> { order.OwnerId });
         var settlements = await LoadSettlementsAsync(new List<int> { order.Id });
         return ToDto(order, owners.GetValueOrDefault(order.OwnerId) ?? "未知用户", settlements.GetValueOrDefault(order.Id));
@@ -66,11 +78,11 @@ public class OrderService
     /// <summary>创建订单：校验客户启用状态与可用授信额度（授信额度 - 进行中订单占用），订单号按日递增生成。</summary>
     public async Task<OrderDto> CreateAsync(SaveOrderRequest request, OperatorInfo op)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var customerId = request.CustomerId ?? throw new BizException("请选择客户");
         var title = NormalizeTitle(request.Title);
         ValidateAmount(request.Amount);
-        var customer = await _db.BizCustomers.AsNoTracking().FirstOrDefaultAsync(c => c.Id == customerId)
-                       ?? throw new BizException("所选客户不存在");
+        var customer = await LoadCustomerAsync(customerId, scope);
         if (customer.Status != 1)
         {
             throw new BizException($"客户“{customer.Name}”已停用，无法创建订单");
@@ -85,7 +97,7 @@ public class OrderService
             BizOpportunity? opportunity = null;
             if (request.OpportunityId.HasValue)
             {
-                opportunity = await ValidateOpportunityForOrderAsync(request.OpportunityId.Value);
+                opportunity = await ValidateOpportunityForOrderAsync(request.OpportunityId.Value, scope);
             }
             var order = new BizOrder
             {
@@ -94,8 +106,9 @@ public class OrderService
                 Title = title,
                 Amount = request.Amount,
                 Status = OrderStatus.PENDING,
-                // 由商机转订单时，订单负责人继承商机归属销售，保证线索→商机→订单的绩效归属一致；直接建单则归属当前操作人。
+                // 由商机转订单时，订单负责人与部门继承商机归属，保证线索→商机→订单的绩效归属与数据范围一致；直接建单则归属当前操作人。
                 OwnerId = opportunity?.OwnerId ?? op.Id,
+                OwnerDeptId = opportunity?.OwnerDeptId ?? scope.DeptId,
                 DeliveryDate = request.DeliveryDate?.Date,
                 Remark = Clean(request.Remark),
                 OpportunityId = opportunity?.Id,
@@ -121,8 +134,10 @@ public class OrderService
     /// <summary>修改待处理/处理中订单；若变更客户或金额会按目标客户重新校验可用授信额度。</summary>
     public async Task<OrderDto> UpdateAsync(int id, SaveOrderRequest request)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var order = await _db.BizOrders.FirstOrDefaultAsync(o => o.Id == id)
                     ?? throw BizException.NotFound("订单不存在");
+        scope.EnsureAccess(order.OwnerId, order.OwnerDeptId, "订单");
         if (order.Status is OrderStatus.COMPLETED or OrderStatus.CANCELLED)
         {
             throw new BizException($"订单当前状态为“{BusinessLabels.OrderStatus(order.Status)}”，不可编辑");
@@ -131,8 +146,7 @@ public class OrderService
         var customerId = request.CustomerId ?? throw new BizException("请选择客户");
         var title = NormalizeTitle(request.Title);
         ValidateAmount(request.Amount);
-        var customer = await _db.BizCustomers.AsNoTracking().FirstOrDefaultAsync(c => c.Id == customerId)
-                       ?? throw new BizException("所选客户不存在");
+        var customer = await LoadCustomerAsync(customerId, scope);
         if (customerId != order.CustomerId && customer.Status != 1)
         {
             throw new BizException($"目标客户“{customer.Name}”已停用，无法变更订单");
@@ -149,7 +163,7 @@ public class OrderService
             }
             if (request.OpportunityId.HasValue)
             {
-                newOpportunity = await ValidateOpportunityForOrderAsync(request.OpportunityId.Value);
+                newOpportunity = await ValidateOpportunityForOrderAsync(request.OpportunityId.Value, scope);
             }
         }
 
@@ -164,8 +178,9 @@ public class OrderService
         if (newOpportunity is not null)
         {
             order.OpportunityId = newOpportunity.Id;
-            // 补挂商机时同步负责人，使成交业绩归属商机归属销售。
+            // 补挂商机时同步负责人与部门，使成交业绩归属商机归属销售。
             order.OwnerId = newOpportunity.OwnerId;
+            order.OwnerDeptId = newOpportunity.OwnerDeptId ?? order.OwnerDeptId;
             newOpportunity.OrderId = order.Id;
             newOpportunity.Stage = OpportunityStage.WON;
             newOpportunity.WonAt ??= now;
@@ -182,9 +197,11 @@ public class OrderService
     /// </summary>
     public async Task<OrderDto> ChangeStatusAsync(int id, UpdateOrderStatusRequest request, OperatorInfo op)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var target = request.Status ?? throw new BizException("请选择目标状态");
         await using var tx = await _db.Database.BeginTransactionAsync();
         var order = await LockOrderAsync(id);
+        scope.EnsureAccess(order.OwnerId, order.OwnerDeptId, "订单");
         var allowed = (order.Status, target) switch
         {
             (OrderStatus.PENDING, OrderStatus.PROCESSING) => true,
@@ -229,8 +246,9 @@ public class OrderService
         else if (target == OrderStatus.COMPLETED)
         {
             // 结算单复用当前事务：订单状态与结算单据要么同时成功，要么一起回滚。
+            // 结算单归属跟随订单负责人/部门，确保订单所属业务中心的总监与主管可见。
             await _settlementService.EnsureForOrderAsync(_db, order, op.Id, op.Name, "ORDER_COMPLETED",
-                "订单完成自动生成结算单");
+                "订单完成自动生成结算单", order.OwnerDeptId);
         }
         else
         {
@@ -244,14 +262,16 @@ public class OrderService
     /// <summary>为已完成但尚无结算单的订单手动发起结算，同一订单重复发起会返回明确业务错误。</summary>
     public async Task<OrderDto> CreateSettlementAsync(int id, OperatorInfo op)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         await using var tx = await _db.Database.BeginTransactionAsync();
         var order = await LockOrderAsync(id);
+        scope.EnsureAccess(order.OwnerId, order.OwnerDeptId, "订单");
         if (order.Status != OrderStatus.COMPLETED)
         {
             throw new BizException("仅已完成订单可发起结算单");
         }
         var (doc, created) = await _settlementService.EnsureForOrderAsync(_db, order, op.Id, op.Name,
-            "MANUAL_CREATE", "业务人员手动发起结算");
+            "MANUAL_CREATE", "业务人员手动发起结算", order.OwnerDeptId);
         if (!created)
         {
             throw new BizException($"该订单已生成结算单（{doc.DocNo}），请勿重复发起");
@@ -260,11 +280,12 @@ public class OrderService
         return await GetAsync(id);
     }
 
-    /// <summary>校验商机是否可关联订单：必须存在、未输单且尚未绑定其他订单。</summary>
-    private async Task<BizOpportunity> ValidateOpportunityForOrderAsync(int opportunityId)
+    /// <summary>校验商机是否可关联订单：必须存在、未输单、未绑定其他订单，且在当前账号数据范围内。</summary>
+    private async Task<BizOpportunity> ValidateOpportunityForOrderAsync(int opportunityId, DataScopeContext scope)
     {
         var opportunity = await _db.BizOpportunities.FirstOrDefaultAsync(o => o.Id == opportunityId)
                           ?? throw new BizException("关联商机不存在");
+        scope.EnsureAccess(opportunity.OwnerId, opportunity.OwnerDeptId, "商机");
         if (opportunity.Stage == OpportunityStage.LOST)
         {
             throw new BizException("已输单的商机不可关联订单，请先重新激活商机");
@@ -276,6 +297,18 @@ public class OrderService
             throw new BizException($"该商机已转为订单（{existingNo ?? "未知订单"}），不可重复关联");
         }
         return opportunity;
+    }
+
+    /// <summary>加载客户并校验其是否在当前账号数据范围内。</summary>
+    private async Task<BizCustomer> LoadCustomerAsync(int customerId, DataScopeContext scope)
+    {
+        var customer = await _db.BizCustomers.AsNoTracking().FirstOrDefaultAsync(c => c.Id == customerId)
+                       ?? throw new BizException("所选客户不存在");
+        if (!scope.IsAll && customer.OwnerId.HasValue)
+        {
+            scope.EnsureAccess(customer.OwnerId.Value, customer.OwnerDeptId, "客户");
+        }
+        return customer;
     }
 
     /// <summary>校验目标客户可用授信额度；编辑订单时排除自身占用的额度。</summary>

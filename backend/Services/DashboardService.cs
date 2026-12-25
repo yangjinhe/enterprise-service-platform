@@ -1,4 +1,5 @@
 using EnterpriseServicePlatform.Data;
+using EnterpriseServicePlatform.Domain.Entities;
 using EnterpriseServicePlatform.Domain.Enums;
 using EnterpriseServicePlatform.DTOs;
 using Microsoft.EntityFrameworkCore;
@@ -9,23 +10,27 @@ namespace EnterpriseServicePlatform.Services;
 public class DashboardService
 {
     private readonly AppDbContext _db;
+    private readonly IDataScopeService _dataScope;
 
-    public DashboardService(AppDbContext db)
+    public DashboardService(AppDbContext db, IDataScopeService dataScope)
     {
         _db = db;
+        _dataScope = dataScope;
     }
 
-    /// <summary>计算工作台顶部 4 项 KPI、待审核数量与节点健康摘要。</summary>
+    /// <summary>计算工作台顶部 4 项 KPI、待审核数量与节点健康摘要；业务单据指标按当前账号数据范围过滤。</summary>
     public async Task<DashboardOverviewDto> GetOverviewAsync()
     {
+        var scope = await _dataScope.GetCurrentAsync();
         var now = DateTime.Now;
         var today = now.Date;
         var tomorrow = today.AddDays(1);
         var yesterday = today.AddDays(-1);
         var trendStart = today.AddDays(-6);
 
-        var todayDocCount = await _db.BizDocuments.CountAsync(d => d.CreatedAt >= today && d.CreatedAt < tomorrow);
-        var yesterdayDocCount = await _db.BizDocuments.CountAsync(d => d.CreatedAt >= yesterday && d.CreatedAt < today);
+        var docsQuery = ApplyDocumentScope(_db.BizDocuments.AsNoTracking(), scope);
+        var todayDocCount = await docsQuery.CountAsync(d => d.CreatedAt >= today && d.CreatedAt < tomorrow);
+        var yesterdayDocCount = await docsQuery.CountAsync(d => d.CreatedAt >= yesterday && d.CreatedAt < today);
         var docChange = yesterdayDocCount == 0
             ? (todayDocCount > 0 ? 100m : 0m)
             : Math.Round((todayDocCount - yesterdayDocCount) * 100m / yesterdayDocCount, 1);
@@ -41,7 +46,7 @@ public class DashboardService
         for (var i = 0; i < 7; i++)
         {
             var day = trendStart.AddDays(i);
-            docTrend.Add(await _db.BizDocuments.CountAsync(d => d.CreatedAt >= day && d.CreatedAt < day.AddDays(1)));
+            docTrend.Add(await docsQuery.CountAsync(d => d.CreatedAt >= day && d.CreatedAt < day.AddDays(1)));
             var dayLogs = recentApi.Where(l => l.CreatedAt >= day && l.CreatedAt < day.AddDays(1)).ToList();
             apiTrend.Add(dayLogs.Count);
             avgTrend.Add(dayLogs.Count == 0 ? 0m : Math.Round((decimal)dayLogs.Average(l => l.ElapsedMs), 1));
@@ -89,7 +94,7 @@ public class DashboardService
             if (ids > peak) peak = ids;
         }
 
-        var pendingAuditCount = await _db.BizDocuments.CountAsync(d => d.Status == DocumentStatus.PENDING_AUDIT);
+        var pendingAuditCount = await docsQuery.CountAsync(d => d.Status == DocumentStatus.PENDING_AUDIT);
         var totalNodes = await _db.OpsServiceNodes.CountAsync();
         var healthyNodes = await _db.OpsServiceNodes.CountAsync(n => n.Status == NodeHealthStatus.HEALTHY);
 
@@ -115,15 +120,16 @@ public class DashboardService
         };
     }
 
-    /// <summary>按天聚合近 N 天的业务单据量与 API 调用量，缺失日期补零。</summary>
+    /// <summary>按天聚合近 N 天的业务单据量与 API 调用量，缺失日期补零；单据量按数据范围过滤。</summary>
     public async Task<List<TrendPointDto>> GetTrendsAsync(int days)
     {
+        var scope = await _dataScope.GetCurrentAsync();
         days = Math.Clamp(days, 7, 30);
         var today = DateTime.Today;
         var start = today.AddDays(-(days - 1));
         var end = today.AddDays(1);
 
-        var docDates = await _db.BizDocuments.AsNoTracking()
+        var docDates = await ApplyDocumentScope(_db.BizDocuments.AsNoTracking(), scope)
             .Where(d => d.CreatedAt >= start && d.CreatedAt < end)
             .Select(d => d.CreatedAt)
             .ToListAsync();
@@ -153,6 +159,22 @@ public class DashboardService
     {
         var nodes = await _db.OpsServiceNodes.AsNoTracking().OrderBy(n => n.Id).ToListAsync();
         return nodes.Select(NodeHealthService.ToDto).ToList();
+    }
+
+    /// <summary>按当前账号数据范围过滤业务单据。</summary>
+    private IQueryable<BizDocument> ApplyDocumentScope(IQueryable<BizDocument> source, DataScopeContext scope)
+    {
+        if (scope.IsAll) return source;
+        var allowedDeptIds = scope.AllowedDeptIdList();
+        if (scope.IsSelfOnly)
+        {
+            return source.Where(d => d.ApplicantId == scope.UserId
+                                     || (d.RefOrderId != null && _db.BizOrders.Any(o => o.Id == d.RefOrderId.Value && o.OwnerId == scope.UserId)));
+        }
+        return source.Where(d => d.ApplicantId == scope.UserId
+                                 || (d.ApplicantDeptId != null && allowedDeptIds.Contains(d.ApplicantDeptId.Value))
+                                 || (d.RefOrderId != null && _db.BizOrders.Any(o => o.Id == d.RefOrderId.Value
+                                     && (o.OwnerId == scope.UserId || (o.OwnerDeptId != null && allowedDeptIds.Contains(o.OwnerDeptId.Value))))));
     }
 
     /// <summary>用最近邻法计算百分位值，空集合返回 0。</summary>

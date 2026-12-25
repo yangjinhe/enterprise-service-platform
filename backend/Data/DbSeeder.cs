@@ -70,22 +70,56 @@ public class DbSeeder
 
         // 绩效/线索/商机扩展：既支持新库全量初始化，也支持旧库升级后自动补齐权限、菜单与种子数据。
         await SeedPerformanceExtensionAsync(now, userIds);
+        // 组织与数据权限扩展：补齐新组织/岗位角色/测试账号，并回填存量数据的归属部门。
+        await SeedOrgDataScopeExtensionAsync(now, userIds);
 
         await tx.CommitAsync();
     }
 
-    /// <summary>写入部门、权限树、角色及其权限闭包、默认账号。</summary>
+    /// <summary>写入新组织架构（总公司→基础/创新业务中心→销售组）、权限树、岗位角色及其权限闭包、默认账号。</summary>
     private async Task<Dictionary<string, int>> SeedRbacAsync(DateTime now)
     {
-        var deptRoot = new SysDepartment { Name = "总经办", Leader = "张建国", SortOrder = 1, Status = 1, CreatedAt = now.AddMonths(-10) };
-        var deptOps = new SysDepartment { Name = "业务运营部", Leader = "李娜", SortOrder = 1, Status = 1, CreatedAt = now.AddMonths(-9) };
-        var deptTech = new SysDepartment { Name = "技术研发部", Leader = "王强", SortOrder = 2, Status = 1, CreatedAt = now.AddMonths(-9) };
-        _db.SysDepartments.AddRange(deptRoot, deptOps, deptTech);
+        var company = new SysDepartment
+        {
+            Name = "总公司", Leader = "老板", Type = DepartmentType.COMPANY, SortOrder = 1, Status = 1,
+            CreatedAt = now.AddMonths(-10), Path = "/"
+        };
+        _db.SysDepartments.Add(company);
         await _db.SaveChangesAsync();
-        deptOps.ParentId = deptRoot.Id;
-        deptTech.ParentId = deptRoot.Id;
+        company.Path = $"/{company.Id}/";
+
+        var basicCenter = new SysDepartment
+        {
+            ParentId = company.Id, Name = "基础业务中心", Leader = "总监", Type = DepartmentType.BUSINESS_CENTER,
+            SortOrder = 1, Status = 1, CreatedAt = now.AddMonths(-10), Path = "/"
+        };
+        var innovCenter = new SysDepartment
+        {
+            ParentId = company.Id, Name = "创新业务中心", Leader = "总监", Type = DepartmentType.BUSINESS_CENTER,
+            SortOrder = 2, Status = 1, CreatedAt = now.AddMonths(-10), Path = "/"
+        };
+        _db.SysDepartments.AddRange(basicCenter, innovCenter);
         await _db.SaveChangesAsync();
-        var deptIds = new[] { deptRoot.Id, deptOps.Id, deptTech.Id };
+        basicCenter.Path = $"{company.Path}{basicCenter.Id}/";
+        innovCenter.Path = $"{company.Path}{innovCenter.Id}/";
+
+        var basicTeam = new SysDepartment
+        {
+            ParentId = basicCenter.Id, Name = "基础销售组", Leader = "销售主管", Type = DepartmentType.SALES_TEAM,
+            SortOrder = 1, Status = 1, CreatedAt = now.AddMonths(-10), Path = "/"
+        };
+        var innovTeam = new SysDepartment
+        {
+            ParentId = innovCenter.Id, Name = "创新销售组", Leader = "销售主管", Type = DepartmentType.SALES_TEAM,
+            SortOrder = 1, Status = 1, CreatedAt = now.AddMonths(-10), Path = "/"
+        };
+        _db.SysDepartments.AddRange(basicTeam, innovTeam);
+        await _db.SaveChangesAsync();
+        basicTeam.Path = $"{basicCenter.Path}{basicTeam.Id}/";
+        innovTeam.Path = $"{innovCenter.Path}{innovTeam.Id}/";
+        await _db.SaveChangesAsync();
+        // 部门顺序：0 总公司、1 基础业务中心、2 基础销售组、3 创新业务中心、4 创新销售组
+        var deptIds = new[] { company.Id, basicCenter.Id, basicTeam.Id, innovCenter.Id, innovTeam.Id };
 
         var topPermissions = BuildPermissionSeeds();
         var codeToId = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -106,10 +140,14 @@ public class DbSeeder
             await InsertChildPermissionsAsync(p.Children, codeToId[p.Code], codeToId, parentByCode, p.Code);
         }
 
-        var roleAdmin = new SysRole { Code = "ADMIN", Name = "超级管理员", Description = "系统内置超级管理员，拥有全部菜单与操作权限", Status = 1, CreatedAt = now.AddMonths(-10) };
-        var roleAuditor = new SysRole { Code = "AUDITOR", Name = "业务审核员", Description = "负责业务单据审核与办结，可查看客户、订单、分析及运维监控，不可维护系统配置", Status = 1, CreatedAt = now.AddMonths(-10) };
-        var roleOperator = new SysRole { Code = "OPERATOR", Name = "业务专员", Description = "负责客户、订单与业务单据的日常录入和提交，无审核、运维及系统管理权限", Status = 1, CreatedAt = now.AddMonths(-10) };
-        _db.SysRoles.AddRange(roleAdmin, roleAuditor, roleOperator);
+        var roleAdmin = new SysRole { Code = "ADMIN", Name = "超级管理员", Description = "系统内置超级管理员，拥有全部菜单与操作权限及全部数据范围", DataScope = DataScope.ALL, Status = 1, CreatedAt = now.AddMonths(-10) };
+        var roleBoss = new SysRole { Code = "BOSS", Name = "老板", Description = "查看全部业务与经营数据，可配置角色与人员权限", DataScope = DataScope.ALL, Status = 1, CreatedAt = now.AddMonths(-10) };
+        var roleDirector = new SysRole { Code = "DIRECTOR", Name = "总监", Description = "查看并管理本业务中心及下属销售团队的客户、线索、商机、订单与绩效", DataScope = DataScope.DEPT_AND_CHILDREN, Status = 1, CreatedAt = now.AddMonths(-10) };
+        var roleSupervisor = new SysRole { Code = "SALES_SUPERVISOR", Name = "销售主管", Description = "查看并管理本销售团队的业务数据与成员绩效", DataScope = DataScope.DEPT_AND_CHILDREN, Status = 1, CreatedAt = now.AddMonths(-10) };
+        var roleSales = new SysRole { Code = "SALES", Name = "销售人员", Description = "仅查看和维护本人名下的客户、线索、商机、订单与绩效", DataScope = DataScope.SELF, Status = 1, CreatedAt = now.AddMonths(-10) };
+        var roleAuditor = new SysRole { Code = "AUDITOR", Name = "业务审核员", Description = "负责业务单据审核与办结，可查看客户、订单、分析及运维监控，不可维护系统配置", DataScope = DataScope.ALL, Status = 1, CreatedAt = now.AddMonths(-10) };
+        var roleOperator = new SysRole { Code = "OPERATOR", Name = "业务专员", Description = "负责客户、订单与业务单据的日常录入和提交，无审核、运维及系统管理权限", DataScope = DataScope.SELF, Status = 1, CreatedAt = now.AddMonths(-10) };
+        _db.SysRoles.AddRange(roleAdmin, roleBoss, roleDirector, roleSupervisor, roleSales, roleAuditor, roleOperator);
         await _db.SaveChangesAsync();
 
         var auditorCodes = new[]
@@ -128,6 +166,13 @@ public class DbSeeder
         };
 
         _db.SysRolePermissions.AddRange(codeToId.Keys.Select(code => new SysRolePermission { RoleId = roleAdmin.Id, PermissionId = codeToId[code] }));
+        _db.SysRolePermissions.AddRange(codeToId.Keys.Select(code => new SysRolePermission { RoleId = roleBoss.Id, PermissionId = codeToId[code] }));
+        foreach (var code in ExpandWithAncestors(DirectorPermissionCodes(), parentByCode))
+            _db.SysRolePermissions.Add(new SysRolePermission { RoleId = roleDirector.Id, PermissionId = codeToId[code] });
+        foreach (var code in ExpandWithAncestors(SupervisorPermissionCodes(), parentByCode))
+            _db.SysRolePermissions.Add(new SysRolePermission { RoleId = roleSupervisor.Id, PermissionId = codeToId[code] });
+        foreach (var code in ExpandWithAncestors(SalesPermissionCodes(), parentByCode))
+            _db.SysRolePermissions.Add(new SysRolePermission { RoleId = roleSales.Id, PermissionId = codeToId[code] });
         foreach (var code in ExpandWithAncestors(auditorCodes, parentByCode))
             _db.SysRolePermissions.Add(new SysRolePermission { RoleId = roleAuditor.Id, PermissionId = codeToId[code] });
         foreach (var code in ExpandWithAncestors(operatorCodes, parentByCode))
@@ -137,10 +182,28 @@ public class DbSeeder
         var userSeeds = new[]
         {
             new UserSeed("admin", "系统管理员", "Admin@123", "ADMIN", 0, "admin@esp.local", "13800000001", now.AddHours(-2)),
-            new UserSeed("auditor", "林静", "Audit@123", "AUDITOR", 1, "auditor@esp.local", "13800000002", now.AddDays(-1).AddHours(-3)),
-            new UserSeed("operator", "陈明", "Oper@123", "OPERATOR", 1, "operator@esp.local", "13800000003", now.AddHours(-20))
+            new UserSeed("boss", "周明远", "Boss@123", "BOSS", 0, "boss@esp.local", "13800000010", now.AddHours(-4)),
+            new UserSeed("auditor", "林静", "Audit@123", "AUDITOR", 0, "auditor@esp.local", "13800000002", now.AddDays(-1).AddHours(-3)),
+            new UserSeed("operator", "陈明", "Oper@123", "OPERATOR", 2, "operator@esp.local", "13800000003", now.AddHours(-20)),
+            new UserSeed("director_basic", "刘志远", "Director@123", "DIRECTOR", 1, "director_basic@esp.local", "13800000011", now.AddHours(-6)),
+            new UserSeed("supervisor_basic", "张海峰", "Super@123", "SALES_SUPERVISOR", 2, "supervisor_basic@esp.local", "13800000012", now.AddHours(-8)),
+            new UserSeed("sales_basic", "李欣然", "Sales@123", "SALES", 2, "sales_basic@esp.local", "13800000013", now.AddHours(-10)),
+            new UserSeed("sales_basic2", "王浩", "Sales@123", "SALES", 2, "sales_basic2@esp.local", "13800000014", now.AddHours(-12)),
+            new UserSeed("director_innov", "赵文博", "Director@123", "DIRECTOR", 3, "director_innov@esp.local", "13800000021", now.AddHours(-7)),
+            new UserSeed("supervisor_innov", "陈思雨", "Super@123", "SALES_SUPERVISOR", 4, "supervisor_innov@esp.local", "13800000022", now.AddHours(-9)),
+            new UserSeed("sales_innov", "孙宇", "Sales@123", "SALES", 4, "sales_innov@esp.local", "13800000023", now.AddHours(-11)),
+            new UserSeed("sales_innov2", "周琳", "Sales@123", "SALES", 4, "sales_innov2@esp.local", "13800000024", now.AddHours(-13))
         };
-        var roles = new Dictionary<string, int> { ["ADMIN"] = roleAdmin.Id, ["AUDITOR"] = roleAuditor.Id, ["OPERATOR"] = roleOperator.Id };
+        var roles = new Dictionary<string, int>
+        {
+            ["ADMIN"] = roleAdmin.Id,
+            ["BOSS"] = roleBoss.Id,
+            ["DIRECTOR"] = roleDirector.Id,
+            ["SALES_SUPERVISOR"] = roleSupervisor.Id,
+            ["SALES"] = roleSales.Id,
+            ["AUDITOR"] = roleAuditor.Id,
+            ["OPERATOR"] = roleOperator.Id
+        };
         var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var seed in userSeeds)
         {
@@ -163,6 +226,36 @@ public class DbSeeder
         }
         return result;
     }
+
+    /// <summary>总监默认权限：本中心业务全流程、绩效与经营分析，不含系统/运维配置。</summary>
+    private static string[] DirectorPermissionCodes() => new[]
+    {
+        "dashboard:view", "biz:doc:view", "biz:doc:audit", "biz:doc:complete", "biz:doc:export",
+        "biz:customer:view", "biz:customer:create", "biz:customer:edit", "biz:customer:delete",
+        "biz:order:view", "biz:order:create", "biz:order:edit", "biz:order:status", "biz:order:settlement",
+        "biz:lead:view", "biz:lead:manage", "biz:opportunity:view", "biz:opportunity:manage",
+        "perf:view", "perf:target:manage", "biz:analytics:view"
+    };
+
+    /// <summary>销售主管默认权限：与总监接近但不含审批办结之外的越级能力，数据范围限定在本销售组。</summary>
+    private static string[] SupervisorPermissionCodes() => new[]
+    {
+        "dashboard:view", "biz:doc:view", "biz:doc:audit", "biz:doc:complete", "biz:doc:export",
+        "biz:customer:view", "biz:customer:create", "biz:customer:edit", "biz:customer:delete",
+        "biz:order:view", "biz:order:create", "biz:order:edit", "biz:order:status", "biz:order:settlement",
+        "biz:lead:view", "biz:lead:manage", "biz:opportunity:view", "biz:opportunity:manage",
+        "perf:view", "perf:target:manage", "biz:analytics:view"
+    };
+
+    /// <summary>销售人员默认权限：本人数据范围内的客户/线索/商机/订单/单据与本人绩效。</summary>
+    private static string[] SalesPermissionCodes() => new[]
+    {
+        "dashboard:view", "biz:doc:view", "biz:doc:create", "biz:doc:edit", "biz:doc:delete", "biz:doc:submit", "biz:doc:export",
+        "biz:customer:view", "biz:customer:create", "biz:customer:edit", "biz:customer:delete",
+        "biz:order:view", "biz:order:create", "biz:order:edit", "biz:order:status", "biz:order:settlement",
+        "biz:lead:view", "biz:lead:manage", "biz:opportunity:view", "biz:opportunity:manage",
+        "perf:view", "biz:analytics:view"
+    };
 
     /// <summary>递归写入子菜单及按钮权限，并登记每个权限码的父级关系用于计算角色权限闭包。</summary>
     private async Task InsertChildPermissionsAsync(PermSeed[] children, int parentId, Dictionary<string, int> codeToId, Dictionary<string, string?> parentByCode, string? parentCode = null)
@@ -263,6 +356,11 @@ public class DbSeeder
         var adminId = userIds.GetValueOrDefault("admin", 0);
         var auditorId = userIds.GetValueOrDefault("auditor", 0);
         var users = await _db.SysUsers.AsNoTracking().ToDictionaryAsync(u => u.Id, u => u.RealName);
+        var userDepts = await _db.SysUsers.AsNoTracking().ToDictionaryAsync(u => u.Id, u => u.DeptId);
+        var basicOwnerId = userIds.GetValueOrDefault("sales_basic", 0);
+        if (basicOwnerId == 0) basicOwnerId = operatorId;
+        var innovOwnerId = userIds.GetValueOrDefault("sales_innov", 0);
+        if (innovOwnerId == 0) innovOwnerId = operatorId;
         var operatorName = users.GetValueOrDefault(operatorId, "陈明");
         var adminName = users.GetValueOrDefault(adminId, "系统管理员");
         var auditorName = users.GetValueOrDefault(auditorId, "林静");
@@ -278,16 +376,23 @@ public class DbSeeder
             ("CUS-007", "远航物流有限公司", CustomerLevel.POTENTIAL, "周涛", "13800138007", 200_000m, 1),
             ("CUS-008", "启明新能源有限公司", CustomerLevel.POTENTIAL, "孙丽", "13800138008", 150_000m, 0)
         };
-        var customers = customerSpecs.Select((c, i) => new BizCustomer
+        var customers = customerSpecs.Select((c, i) =>
         {
-            CustomerCode = c.Code,
-            Name = c.Name,
-            Level = c.Level,
-            ContactName = c.Contact,
-            ContactPhone = c.Phone,
-            CreditLimit = c.Credit,
-            Status = c.Status,
-            CreatedAt = now.AddDays(-(120 - i * 5))
+            // 前 4 家客户归属基础业务中心销售，后 4 家归属创新业务中心销售，便于演示按组织的数据分级。
+            var customerOwnerId = i < 4 ? basicOwnerId : innovOwnerId;
+            return new BizCustomer
+            {
+                CustomerCode = c.Code,
+                Name = c.Name,
+                Level = c.Level,
+                ContactName = c.Contact,
+                ContactPhone = c.Phone,
+                CreditLimit = c.Credit,
+                Status = c.Status,
+                OwnerId = customerOwnerId,
+                OwnerDeptId = userDepts.GetValueOrDefault(customerOwnerId),
+                CreatedAt = now.AddDays(-(120 - i * 5))
+            };
         }).ToList();
         _db.BizCustomers.AddRange(customers);
         await _db.SaveChangesAsync();
@@ -332,6 +437,7 @@ public class DbSeeder
                 Amount = spec.Amount,
                 Status = spec.Status,
                 OwnerId = ownerId,
+                OwnerDeptId = userDepts.GetValueOrDefault(ownerId),
                 DeliveryDate = createdAt.Date.AddDays(12 + i % 9),
                 Remark = spec.Remark,
                 CreatedAt = createdAt,
@@ -401,6 +507,7 @@ public class DbSeeder
                 Title = seed.Title,
                 ApplicantId = applicantId,
                 ApplicantName = applicantName,
+                ApplicantDeptId = userDepts.GetValueOrDefault(applicantId),
                 RequestService = Common.BusinessLabels.DefaultRequestService(seed.Type),
                 Amount = seed.Amount,
                 Status = seed.Status,
@@ -427,6 +534,7 @@ public class DbSeeder
                 Title = $"订单结算 - {order.OrderNo}",
                 ApplicantId = 0,
                 ApplicantName = "系统",
+                ApplicantDeptId = order.OwnerDeptId,
                 RequestService = "SettlementService",
                 Amount = order.Amount,
                 RefOrderId = order.Id,
@@ -836,6 +944,7 @@ public class DbSeeder
         if (customers.Count == 0) return;
         var ownerIds = new[] { operatorId, adminId };
         var users = await _db.SysUsers.AsNoTracking().ToDictionaryAsync(u => u.Id, u => u.RealName);
+        var userDepts = await _db.SysUsers.AsNoTracking().ToDictionaryAsync(u => u.Id, u => u.DeptId);
 
         // 线索索引 0-9 归属业务员（9 条有效 + 1 条无效），10-13 归属管理员（3 条有效 + 1 条无效）。
         var leadSeeds = new[]
@@ -871,6 +980,7 @@ public class DbSeeder
                 Source = seed.Source,
                 EstimatedAmount = seed.EstimatedAmount,
                 OwnerId = ownerIds[seed.OwnerIndex],
+                OwnerDeptId = userDepts.GetValueOrDefault(ownerIds[seed.OwnerIndex]),
                 Status = seed.Status,
                 Remark = seed.Remark,
                 CreatedAt = createdAt,
@@ -937,6 +1047,7 @@ public class DbSeeder
                 EstimatedAmount = seed.EstimatedAmount,
                 Stage = seed.Stage,
                 OwnerId = ownerIds[seed.OwnerIndex],
+                OwnerDeptId = userDepts.GetValueOrDefault(ownerIds[seed.OwnerIndex]),
                 ExpectedCloseDate = createdAt.Date.AddDays(20 + j % 12),
                 WonAt = wonAt,
                 OrderId = null,
@@ -992,6 +1103,330 @@ public class DbSeeder
         };
         _db.PerfMonthlyTargets.AddRange(targets);
         await _db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// 组织与数据权限扩展：新库补齐角色数据范围修正，旧库升级时创建新组织/岗位角色/账号，
+    /// 并回填存量线索、商机、订单、单据、客户与部门路径，保证数据分级立即可用。
+    /// </summary>
+    private async Task SeedOrgDataScopeExtensionAsync(DateTime now, Dictionary<string, int> userIds)
+    {
+        await RebuildDeptPathsAsync();
+
+        // 旧库内置角色默认数据范围修正：管理员/审核员看全部，业务专员仅本人。
+        var legacyRoles = await _db.SysRoles.Where(r => r.Code == "ADMIN" || r.Code == "AUDITOR" || r.Code == "OPERATOR").ToListAsync();
+        var changed = false;
+        foreach (var role in legacyRoles)
+        {
+            var expected = role.Code is "ADMIN" or "AUDITOR" ? DataScope.ALL : DataScope.SELF;
+            if (role.DataScope != expected)
+            {
+                role.DataScope = expected;
+                changed = true;
+            }
+        }
+        if (changed) await _db.SaveChangesAsync();
+
+        if (!await _db.SysRoles.AnyAsync(r => r.Code == "BOSS"))
+        {
+            await AddOrgAndRoleExtensionAsync(now);
+        }
+        else
+        {
+            var newRoles = await _db.SysRoles
+                .Where(r => r.Code == "BOSS" || r.Code == "DIRECTOR" || r.Code == "SALES_SUPERVISOR" || r.Code == "SALES")
+                .ToListAsync();
+            foreach (var role in newRoles)
+            {
+                var expected = role.Code switch
+                {
+                    "BOSS" => DataScope.ALL,
+                    "DIRECTOR" or "SALES_SUPERVISOR" => DataScope.DEPT_AND_CHILDREN,
+                    _ => DataScope.SELF
+                };
+                if (role.DataScope != expected)
+                {
+                    role.DataScope = expected;
+                    changed = true;
+                }
+            }
+            if (changed) await _db.SaveChangesAsync();
+        }
+
+        await BackfillDataScopeAsync();
+    }
+
+    /// <summary>旧库升级：保留现有根部门作为总公司，在其下补齐业务中心/销售组、岗位角色与演示账号。</summary>
+    private async Task AddOrgAndRoleExtensionAsync(DateTime now)
+    {
+        var company = await _db.SysDepartments.Where(d => d.ParentId == null).OrderBy(d => d.Id).FirstOrDefaultAsync();
+        if (company is null)
+        {
+            company = new SysDepartment
+            {
+                Name = "总公司", Leader = "老板", Type = DepartmentType.COMPANY, SortOrder = 1, Status = 1,
+                CreatedAt = now, Path = "/"
+            };
+            _db.SysDepartments.Add(company);
+            await _db.SaveChangesAsync();
+        }
+        else
+        {
+            company.Type = DepartmentType.COMPANY;
+            if (string.IsNullOrWhiteSpace(company.Leader)) company.Leader = "老板";
+        }
+
+        var basicCenter = await EnsureChildDeptAsync(company.Id, "基础业务中心", "总监", DepartmentType.BUSINESS_CENTER, 10, now);
+        var innovCenter = await EnsureChildDeptAsync(company.Id, "创新业务中心", "总监", DepartmentType.BUSINESS_CENTER, 20, now);
+        var basicTeam = await EnsureChildDeptAsync(basicCenter.Id, "基础销售组", "销售主管", DepartmentType.SALES_TEAM, 1, now);
+        var innovTeam = await EnsureChildDeptAsync(innovCenter.Id, "创新销售组", "销售主管", DepartmentType.SALES_TEAM, 1, now);
+        await _db.SaveChangesAsync();
+
+        var perms = await _db.SysPermissions.AsNoTracking().ToListAsync();
+        var codeToId = perms.ToDictionary(p => p.Code, p => p.Id, StringComparer.OrdinalIgnoreCase);
+        var parentByCode = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var permCodeById = perms.ToDictionary(p => p.Id, p => p.Code);
+        foreach (var p in perms)
+        {
+            parentByCode[p.Code] = p.ParentId.HasValue && permCodeById.TryGetValue(p.ParentId.Value, out var parentCode)
+                ? parentCode
+                : null;
+        }
+
+        var roleSpecs = new (string Code, string Name, string Description, DataScope Scope)[]
+        {
+            ("BOSS", "老板", "查看全部业务与经营数据，可配置角色与人员权限", DataScope.ALL),
+            ("DIRECTOR", "总监", "查看并管理本业务中心及下属销售团队的客户、线索、商机、订单与绩效", DataScope.DEPT_AND_CHILDREN),
+            ("SALES_SUPERVISOR", "销售主管", "查看并管理本销售团队的业务数据与成员绩效", DataScope.DEPT_AND_CHILDREN),
+            ("SALES", "销售人员", "仅查看和维护本人名下的客户、线索、商机、订单与绩效", DataScope.SELF)
+        };
+        var roleIds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var spec in roleSpecs)
+        {
+            var role = await _db.SysRoles.FirstOrDefaultAsync(r => r.Code == spec.Code);
+            if (role is null)
+            {
+                role = new SysRole
+                {
+                    Code = spec.Code,
+                    Name = spec.Name,
+                    Description = spec.Description,
+                    DataScope = spec.Scope,
+                    Status = 1,
+                    CreatedAt = now
+                };
+                _db.SysRoles.Add(role);
+                await _db.SaveChangesAsync();
+            }
+            else
+            {
+                role.DataScope = spec.Scope;
+            }
+            roleIds[spec.Code] = role.Id;
+        }
+        await _db.SaveChangesAsync();
+
+        foreach (var spec in roleSpecs)
+        {
+            var roleId = roleIds[spec.Code];
+            if (await _db.SysRolePermissions.AnyAsync(rp => rp.RoleId == roleId))
+            {
+                continue;
+            }
+            var codes = spec.Code switch
+            {
+                "BOSS" => codeToId.Keys.ToArray(),
+                "DIRECTOR" => DirectorPermissionCodes(),
+                "SALES_SUPERVISOR" => SupervisorPermissionCodes(),
+                _ => SalesPermissionCodes()
+            };
+            foreach (var code in ExpandWithAncestors(codes, parentByCode))
+            {
+                if (codeToId.TryGetValue(code, out var permissionId))
+                {
+                    _db.SysRolePermissions.Add(new SysRolePermission { RoleId = roleId, PermissionId = permissionId });
+                }
+            }
+        }
+        await _db.SaveChangesAsync();
+
+        var userSpecs = new (string Username, string RealName, string Password, string RoleCode, int DeptId, string Email, string Phone, DateTime? LastLoginAt)[]
+        {
+            ("boss", "周明远", "Boss@123", "BOSS", company.Id, "boss@esp.local", "13800000010", now.AddHours(-4)),
+            ("director_basic", "刘志远", "Director@123", "DIRECTOR", basicCenter.Id, "director_basic@esp.local", "13800000011", now.AddHours(-6)),
+            ("supervisor_basic", "张海峰", "Super@123", "SALES_SUPERVISOR", basicTeam.Id, "supervisor_basic@esp.local", "13800000012", now.AddHours(-8)),
+            ("sales_basic", "李欣然", "Sales@123", "SALES", basicTeam.Id, "sales_basic@esp.local", "13800000013", now.AddHours(-10)),
+            ("sales_basic2", "王浩", "Sales@123", "SALES", basicTeam.Id, "sales_basic2@esp.local", "13800000014", now.AddHours(-12)),
+            ("director_innov", "赵文博", "Director@123", "DIRECTOR", innovCenter.Id, "director_innov@esp.local", "13800000021", now.AddHours(-7)),
+            ("supervisor_innov", "陈思雨", "Super@123", "SALES_SUPERVISOR", innovTeam.Id, "supervisor_innov@esp.local", "13800000022", now.AddHours(-9)),
+            ("sales_innov", "孙宇", "Sales@123", "SALES", innovTeam.Id, "sales_innov@esp.local", "13800000023", now.AddHours(-11)),
+            ("sales_innov2", "周琳", "Sales@123", "SALES", innovTeam.Id, "sales_innov2@esp.local", "13800000024", now.AddHours(-13))
+        };
+        foreach (var spec in userSpecs)
+        {
+            if (await _db.SysUsers.AnyAsync(u => u.Username == spec.Username)) continue;
+            _db.SysUsers.Add(new SysUser
+            {
+                Username = spec.Username,
+                PasswordHash = BCrypt.Net.BCrypt.HashPassword(spec.Password),
+                RealName = spec.RealName,
+                DeptId = spec.DeptId,
+                Email = spec.Email,
+                Phone = spec.Phone,
+                RoleId = roleIds[spec.RoleCode],
+                Status = 1,
+                LastLoginAt = spec.LastLoginAt,
+                CreatedAt = now.AddMonths(-6)
+            });
+        }
+        await _db.SaveChangesAsync();
+        await RebuildDeptPathsAsync();
+    }
+
+    private async Task<SysDepartment> EnsureChildDeptAsync(int parentId, string name, string leader,
+        DepartmentType type, int sortOrder, DateTime now)
+    {
+        var dept = await _db.SysDepartments.FirstOrDefaultAsync(d => d.ParentId == parentId && d.Name == name);
+        if (dept is not null)
+        {
+            dept.Type = type;
+            if (string.IsNullOrWhiteSpace(dept.Leader)) dept.Leader = leader;
+            return dept;
+        }
+        dept = new SysDepartment
+        {
+            ParentId = parentId,
+            Name = name,
+            Leader = leader,
+            Type = type,
+            SortOrder = sortOrder,
+            Status = 1,
+            CreatedAt = now,
+            Path = "/"
+        };
+        _db.SysDepartments.Add(dept);
+        await _db.SaveChangesAsync();
+        return dept;
+    }
+
+    /// <summary>按父子关系重建全部部门物化路径（根为 /，子节点追加 父路径 + 自身 ID + /）。</summary>
+    private async Task RebuildDeptPathsAsync()
+    {
+        var all = await _db.SysDepartments.ToListAsync();
+        if (all.Count == 0) return;
+        var byId = all.ToDictionary(d => d.Id);
+        var visited = new HashSet<int>();
+        var queue = new Queue<SysDepartment>();
+        foreach (var dept in all.Where(d => d.ParentId is null || !byId.ContainsKey(d.ParentId.Value)).OrderBy(d => d.Id))
+        {
+            dept.Path = $"/{dept.Id}/";
+            visited.Add(dept.Id);
+            queue.Enqueue(dept);
+        }
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            foreach (var child in all.Where(d => d.ParentId == current.Id).OrderBy(d => d.Id))
+            {
+                if (!visited.Add(child.Id)) continue;
+                child.Path = $"{current.Path}{child.Id}/";
+                queue.Enqueue(child);
+            }
+        }
+        await _db.SaveChangesAsync();
+    }
+
+    /// <summary>回填存量业务数据的归属部门快照；客户优先跟随首笔订单负责人，其次保持原归属。</summary>
+    private async Task BackfillDataScopeAsync()
+    {
+        var userDepts = await _db.SysUsers.AsNoTracking().Where(u => u.DeptId != null)
+            .ToDictionaryAsync(u => u.Id, u => u.DeptId!.Value);
+        var changed = false;
+
+        foreach (var lead in await _db.BizLeads.Where(l => l.OwnerDeptId == null).ToListAsync())
+        {
+            if (userDepts.TryGetValue(lead.OwnerId, out var dept))
+            {
+                lead.OwnerDeptId = dept;
+                changed = true;
+            }
+        }
+        foreach (var opp in await _db.BizOpportunities.Where(o => o.OwnerDeptId == null).ToListAsync())
+        {
+            if (userDepts.TryGetValue(opp.OwnerId, out var dept))
+            {
+                opp.OwnerDeptId = dept;
+                changed = true;
+            }
+        }
+        foreach (var order in await _db.BizOrders.Where(o => o.OwnerDeptId == null).ToListAsync())
+        {
+            if (userDepts.TryGetValue(order.OwnerId, out var dept))
+            {
+                order.OwnerDeptId = dept;
+                changed = true;
+            }
+        }
+        if (changed)
+        {
+            await _db.SaveChangesAsync();
+            changed = false;
+        }
+
+        var orderRefs = await _db.BizOrders.AsNoTracking()
+            .Select(o => new { o.Id, o.CustomerId, o.OwnerId, o.OwnerDeptId })
+            .ToListAsync();
+        var orderOwnerDept = orderRefs.ToDictionary(o => o.Id, o => o.OwnerDeptId);
+        foreach (var doc in await _db.BizDocuments.Where(d => d.ApplicantDeptId == null).ToListAsync())
+        {
+            int? dept = null;
+            if (doc.RefOrderId.HasValue && orderOwnerDept.TryGetValue(doc.RefOrderId.Value, out var orderDept))
+            {
+                dept = orderDept;
+            }
+            if (dept is null && userDepts.TryGetValue(doc.ApplicantId, out var userDept))
+            {
+                dept = userDept;
+            }
+            if (dept.HasValue)
+            {
+                doc.ApplicantDeptId = dept;
+                changed = true;
+            }
+        }
+        if (changed)
+        {
+            await _db.SaveChangesAsync();
+            changed = false;
+        }
+
+        var fallbackOwner = await _db.SysUsers.AsNoTracking()
+            .Where(u => u.Role != null && u.Role.Code == "ADMIN" && u.DeptId != null)
+            .Select(u => new { u.Id, DeptId = u.DeptId!.Value })
+            .FirstOrDefaultAsync();
+        foreach (var customer in await _db.BizCustomers.Where(c => c.OwnerDeptId == null).ToListAsync())
+        {
+            var firstOrder = orderRefs.Where(o => o.CustomerId == customer.Id).OrderBy(o => o.Id).FirstOrDefault();
+            if (firstOrder is not null)
+            {
+                customer.OwnerId ??= firstOrder.OwnerId;
+                var dept = firstOrder.OwnerDeptId
+                           ?? (userDepts.TryGetValue(firstOrder.OwnerId, out var userDept) ? userDept : (int?)null);
+                if (dept.HasValue)
+                {
+                    customer.OwnerDeptId = dept;
+                    changed = true;
+                }
+            }
+            else if (fallbackOwner is not null)
+            {
+                // 无任何订单的历史客户归属到系统管理员所在部门，避免出现无归属的“孤儿客户”。
+                customer.OwnerId ??= fallbackOwner.Id;
+                customer.OwnerDeptId = fallbackOwner.DeptId;
+                changed = true;
+            }
+        }
+        if (changed) await _db.SaveChangesAsync();
     }
 
     /// <summary>

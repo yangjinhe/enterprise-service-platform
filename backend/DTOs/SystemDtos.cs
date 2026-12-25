@@ -10,6 +10,9 @@ public class DepartmentDto
     public int? ParentId { get; set; }
     public string Name { get; set; } = string.Empty;
     public string? Leader { get; set; }
+    public int? LeaderUserId { get; set; }
+    public DepartmentType Type { get; set; }
+    public string Path { get; set; } = string.Empty;
     public int SortOrder { get; set; }
     public int Status { get; set; }
     public DateTime CreatedAt { get; set; }
@@ -27,6 +30,11 @@ public class SaveDepartmentRequest
 
     [StringLength(50, ErrorMessage = "负责人不能超过 50 个字符")]
     public string? Leader { get; set; }
+
+    /// <summary>部门负责人用户 ID（选填），用于组织展示与管理链。</summary>
+    public int? LeaderUserId { get; set; }
+
+    public DepartmentType? Type { get; set; }
 
     public int SortOrder { get; set; }
     public int Status { get; set; } = 1;
@@ -117,6 +125,7 @@ public class RoleDto
     public string Code { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
+    public DataScope DataScope { get; set; }
     public int Status { get; set; }
     public DateTime CreatedAt { get; set; }
     public int UserCount { get; set; }
@@ -137,6 +146,8 @@ public class SaveRoleRequest
     [StringLength(200, ErrorMessage = "角色描述不能超过 200 个字符")]
     public string? Description { get; set; }
 
+    public DataScope? DataScope { get; set; }
+
     public int Status { get; set; } = 1;
 }
 
@@ -144,6 +155,28 @@ public class SaveRoleRequest
 public class UpdateRolePermissionsRequest
 {
     public List<int> PermissionIds { get; set; } = new();
+}
+
+/// <summary>用户个人菜单权限配置：角色继承权限 + 个人追加/移除的权限点。</summary>
+public class UserPermissionConfigDto
+{
+    public int UserId { get; set; }
+    public string Username { get; set; } = string.Empty;
+    public string RealName { get; set; } = string.Empty;
+    public int RoleId { get; set; }
+    public string RoleName { get; set; } = string.Empty;
+    public string RoleCode { get; set; } = string.Empty;
+    public DataScope RoleDataScope { get; set; }
+    public List<int> RolePermissionIds { get; set; } = new();
+    public List<int> AllowPermissionIds { get; set; } = new();
+    public List<int> DenyPermissionIds { get; set; } = new();
+}
+
+/// <summary>保存用户个人权限覆盖请求；DENY 优先于 ALLOW。</summary>
+public class UpdateUserPermissionsRequest
+{
+    public List<int> AllowPermissionIds { get; set; } = new();
+    public List<int> DenyPermissionIds { get; set; } = new();
 }
 
 /// <summary>权限树节点。</summary>

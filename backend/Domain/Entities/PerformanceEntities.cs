@@ -14,6 +14,8 @@ public class BizLead
     public LeadSource Source { get; set; } = LeadSource.OTHER;
     public decimal EstimatedAmount { get; set; }
     public int OwnerId { get; set; }
+    /// <summary>归属部门快照，用于数据范围过滤。</summary>
+    public int? OwnerDeptId { get; set; }
     public LeadStatus Status { get; set; } = LeadStatus.NEW;
     public string? Remark { get; set; }
     public DateTime? ConvertedAt { get; set; }
@@ -37,6 +39,8 @@ public class BizOpportunity
     public decimal EstimatedAmount { get; set; }
     public OpportunityStage Stage { get; set; } = OpportunityStage.QUALIFICATION;
     public int OwnerId { get; set; }
+    /// <summary>归属部门快照，用于数据范围过滤；线索转商机、商机转订单时沿链继承。</summary>
+    public int? OwnerDeptId { get; set; }
     public DateTime? ExpectedCloseDate { get; set; }
     public DateTime? WonAt { get; set; }
     /// <summary>转为订单后的订单 ID（不做外键约束，避免与订单表的商机外键形成环）。</summary>

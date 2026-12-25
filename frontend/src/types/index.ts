@@ -24,6 +24,9 @@ export type JobLastStatus = 'IDLE' | 'SUCCESS' | 'FAILED'
 export type JobLogStatus = 'SUCCESS' | 'FAILED'
 export type TriggerType = 'AUTO' | 'MANUAL'
 export type PermissionType = 'MENU' | 'BUTTON'
+export type PermissionEffect = 'ALLOW' | 'DENY'
+export type DepartmentType = 'COMPANY' | 'BUSINESS_CENTER' | 'SALES_TEAM' | 'DEPARTMENT'
+export type DataScope = 'ALL' | 'DEPT_AND_CHILDREN' | 'DEPT' | 'SELF'
 export type LeadSource = 'PHONE' | 'WEBSITE' | 'REFERRAL' | 'EXHIBITION' | 'ADS' | 'OTHER'
 export type LeadStatus = 'NEW' | 'FOLLOWING' | 'CONVERTED' | 'INVALID'
 export type OpportunityStage = 'QUALIFICATION' | 'PROPOSAL' | 'NEGOTIATION' | 'WON' | 'LOST'
@@ -517,6 +520,9 @@ export interface DepartmentItem {
   parentId: number | null
   name: string
   leader: string | null
+  leaderUserId: number | null
+  type: DepartmentType
+  path: string
   sortOrder: number
   status: number
   createdAt: string
@@ -527,6 +533,8 @@ export interface SaveDepartmentPayload {
   parentId?: number | null
   name: string
   leader?: string | null
+  leaderUserId?: number | null
+  type?: DepartmentType
   sortOrder: number
   status: number
 }
@@ -572,6 +580,7 @@ export interface RoleItem {
   code: string
   name: string
   description: string | null
+  dataScope: DataScope
   status: number
   createdAt: string
   userCount: number
@@ -583,7 +592,26 @@ export interface SaveRolePayload {
   code?: string
   name: string
   description?: string | null
+  dataScope?: DataScope
   status: number
+}
+
+export interface UserPermissionConfig {
+  userId: number
+  username: string
+  realName: string
+  roleId: number
+  roleName: string
+  roleCode: string
+  roleDataScope: DataScope
+  rolePermissionIds: number[]
+  allowPermissionIds: number[]
+  denyPermissionIds: number[]
+}
+
+export interface UpdateUserPermissionsPayload {
+  allowPermissionIds: number[]
+  denyPermissionIds: number[]
 }
 
 export interface PermissionNode {

@@ -8,8 +8,10 @@ import type {
   RoleItem,
   SaveDepartmentPayload,
   SaveRolePayload,
+  UpdateUserPermissionsPayload,
   UpdateUserPayload,
-  UserItem
+  UserItem,
+  UserPermissionConfig
 } from '@/types'
 
 export interface UserQueryParams {
@@ -74,6 +76,21 @@ export function deleteUserApi(id: number): Promise<null> {
 /** 重置用户密码为默认密码 123456。 */
 export function resetUserPasswordApi(id: number): Promise<null> {
   return post<null>(`/sys/users/${id}/reset-password`)
+}
+
+/** 获取用户菜单权限配置（角色继承 + 个人覆盖）。 */
+export function getUserPermissionsApi(id: number): Promise<UserPermissionConfig> {
+  return get<UserPermissionConfig>(`/sys/users/${id}/permissions`)
+}
+
+/** 保存用户个人菜单权限覆盖。 */
+export function updateUserPermissionsApi(id: number, data: UpdateUserPermissionsPayload): Promise<UserPermissionConfig> {
+  return put<UserPermissionConfig>(`/sys/users/${id}/permissions`, data)
+}
+
+/** 获取用户管理使用的完整权限树。 */
+export function getUserPermissionTreeApi(): Promise<PermissionNode[]> {
+  return get<PermissionNode[]>('/sys/users/permission-tree')
 }
 
 /** 获取全部角色（含权限 ID 集合）。 */

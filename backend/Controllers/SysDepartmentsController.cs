@@ -1,22 +1,26 @@
 using EnterpriseServicePlatform.Common;
 using EnterpriseServicePlatform.Data;
 using EnterpriseServicePlatform.Domain.Entities;
+using EnterpriseServicePlatform.Domain.Enums;
 using EnterpriseServicePlatform.DTOs;
+using EnterpriseServicePlatform.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
 namespace EnterpriseServicePlatform.Controllers;
 
-/// <summary>组织架构接口：部门树数据、增删改，带层级与用户占用保护。</summary>
+/// <summary>组织架构接口：部门树数据、增删改，带层级、物化路径、类型与用户占用保护。</summary>
 [ApiController]
 [Route("api/sys/departments")]
 public class SysDepartmentsController : ControllerBase
 {
     private readonly AppDbContext _db;
+    private readonly IDataScopeService _dataScope;
 
-    public SysDepartmentsController(AppDbContext db)
+    public SysDepartmentsController(AppDbContext db, IDataScopeService dataScope)
     {
         _db = db;
+        _dataScope = dataScope;
     }
 
     /// <summary>返回全部部门（按排序号、ID 升序），附带直属用户数。</summary>
@@ -32,47 +36,77 @@ public class SysDepartmentsController : ControllerBase
         return ApiResponse.Ok(depts.Select(d => ToDto(d, counts.GetValueOrDefault(d.Id))).ToList());
     }
 
-    /// <summary>新增部门，同级下不允许重名，父部门必须存在。</summary>
+    /// <summary>新增部门，同级下不允许重名，父部门必须存在，并生成物化路径。</summary>
     [HttpPost]
     [RequirePermission("sys:dept:manage")]
     [Audit("组织管理", "新增部门")]
     public async Task<ApiResponse<DepartmentDto>> Create([FromBody] SaveDepartmentRequest request)
     {
+        await EnsureAllDataScopeAsync();
         var name = request.Name.Trim();
         ValidateStatus(request.Status);
         await EnsureParentValidAsync(request.ParentId, selfId: null);
         await EnsureSiblingNameUniqueAsync(request.ParentId, name, selfId: null);
+        await EnsureLeaderValidAsync(request.LeaderUserId);
+        var parentPath = await LoadParentPathAsync(request.ParentId);
 
         var dept = new SysDepartment
         {
             ParentId = request.ParentId,
             Name = name,
             Leader = Clean(request.Leader),
+            LeaderUserId = request.LeaderUserId,
+            Type = request.Type ?? DepartmentType.DEPARTMENT,
+            Path = "/",
             SortOrder = request.SortOrder,
             Status = request.Status,
             CreatedAt = DateTime.Now
         };
         _db.SysDepartments.Add(dept);
         await _db.SaveChangesAsync();
+        dept.Path = $"{parentPath}{dept.Id}/";
+        await _db.SaveChangesAsync();
         return ApiResponse.Ok(ToDto(dept, 0));
     }
 
-    /// <summary>修改部门；禁止把部门挂到自己或自己的后代节点下形成环。</summary>
+    /// <summary>修改部门；禁止把部门挂到自己或自己的后代节点下形成环，并同步重算子树物化路径。</summary>
     [HttpPut("{id:int}")]
     [RequirePermission("sys:dept:manage")]
     [Audit("组织管理", "修改部门")]
     public async Task<ApiResponse<DepartmentDto>> Update(int id, [FromBody] SaveDepartmentRequest request)
     {
+        await EnsureAllDataScopeAsync();
         var dept = await _db.SysDepartments.FirstOrDefaultAsync(d => d.Id == id)
                    ?? throw BizException.NotFound("部门不存在");
         var name = request.Name.Trim();
         ValidateStatus(request.Status);
         await EnsureParentValidAsync(request.ParentId, selfId: id);
         await EnsureSiblingNameUniqueAsync(request.ParentId, name, selfId: id);
+        await EnsureLeaderValidAsync(request.LeaderUserId);
+        var parentPath = await LoadParentPathAsync(request.ParentId);
+
+        // 先按原父子关系收集子树，再更新父级与自身路径，最后按 BFS 顺序重写后代路径。
+        var all = await _db.SysDepartments.ToListAsync();
+        var pathById = new Dictionary<int, string> { [id] = $"{parentPath}{id}/" };
+        var queue = new Queue<int>();
+        queue.Enqueue(id);
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            foreach (var child in all.Where(d => d.ParentId == current).OrderBy(d => d.Id))
+            {
+                child.Path = $"{pathById[current]}{child.Id}/";
+                pathById[child.Id] = child.Path;
+                queue.Enqueue(child.Id);
+            }
+        }
 
         dept.ParentId = request.ParentId;
         dept.Name = name;
         dept.Leader = Clean(request.Leader);
+        dept.LeaderUserId = request.LeaderUserId;
+        dept.Type = request.Type ?? dept.Type;
+        dept.Path = pathById[id];
         dept.SortOrder = request.SortOrder;
         dept.Status = request.Status;
         await _db.SaveChangesAsync();
@@ -86,6 +120,7 @@ public class SysDepartmentsController : ControllerBase
     [Audit("组织管理", "删除部门")]
     public async Task<ApiResponse<object?>> Delete(int id)
     {
+        await EnsureAllDataScopeAsync();
         var dept = await _db.SysDepartments.FirstOrDefaultAsync(d => d.Id == id)
                    ?? throw BizException.NotFound("部门不存在");
         if (await _db.SysDepartments.AnyAsync(d => d.ParentId == id))
@@ -136,12 +171,45 @@ public class SysDepartmentsController : ControllerBase
         if (status is not (0 or 1)) throw new BizException("部门状态仅支持启用(1)或停用(0)");
     }
 
+    /// <summary>组织架构调整直接影响数据范围，仅全部数据范围账号（老板/超级管理员）可维护。</summary>
+    private async Task EnsureAllDataScopeAsync()
+    {
+        var scope = await _dataScope.GetCurrentAsync();
+        if (!scope.IsAll)
+        {
+            throw new BizException("仅老板或超级管理员可维护组织架构", 403);
+        }
+    }
+
+    private async Task EnsureLeaderValidAsync(int? leaderUserId)
+    {
+        if (leaderUserId is null) return;
+        if (!await _db.SysUsers.AsNoTracking().AnyAsync(u => u.Id == leaderUserId.Value))
+        {
+            throw new BizException("部门负责人用户不存在");
+        }
+    }
+
+    private async Task<string> LoadParentPathAsync(int? parentId)
+    {
+        if (parentId is null) return "/";
+        var path = await _db.SysDepartments.AsNoTracking()
+            .Where(d => d.Id == parentId.Value)
+            .Select(d => d.Path)
+            .FirstOrDefaultAsync();
+        if (string.IsNullOrEmpty(path)) return "/";
+        return path.EndsWith("/") ? path : $"{path}/";
+    }
+
     private static DepartmentDto ToDto(SysDepartment d, int userCount) => new()
     {
         Id = d.Id,
         ParentId = d.ParentId,
         Name = d.Name,
         Leader = d.Leader,
+        LeaderUserId = d.LeaderUserId,
+        Type = d.Type,
+        Path = d.Path,
         SortOrder = d.SortOrder,
         Status = d.Status,
         CreatedAt = d.CreatedAt,
